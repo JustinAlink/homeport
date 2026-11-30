@@ -105,8 +105,8 @@
             <div class="row-list">
               <div v-for="d in service.domains" :key="d.domain" class="flex items-center gap-3 px-4 py-2.5 sm:px-5">
                 <Icon :name="d.ssl ? 'lock' : 'globe'" class="h-4 w-4 shrink-0" :class="d.ssl ? 'text-ok' : 'text-slate-500'" />
-                <!-- domain and its status stack on a phone, sit side by side when there's room -->
-                <div class="flex min-w-0 flex-col sm:flex-row sm:items-center sm:gap-3">
+                <!-- domain and its status stack, and sit side by side when there's room -->
+                <div class="flex min-w-0 flex-col lg:flex-row lg:items-center lg:gap-3">
                   <a :href="d.url" target="_blank" rel="noopener noreferrer" class="min-w-0 truncate text-[13.5px] text-slate-100 hover:text-accent-light">{{ d.domain }}</a>
                   <span
                     v-if="pings.pings.value[d.url]"

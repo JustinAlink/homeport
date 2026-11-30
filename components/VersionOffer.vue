@@ -1,6 +1,6 @@
 <template>
   <!-- compact: one row on the Updates page -->
-  <div v-if="has && compact" class="flex flex-wrap items-center gap-2 sm:justify-end">
+  <div v-if="has && compact" class="flex flex-wrap items-center gap-2 lg:justify-end">
     <template v-if="entry?.newer">
       <span class="whitespace-nowrap font-mono text-xs text-slate-400">
         {{ tag }} <Icon name="arrow-right" class="inline h-3 w-3" /> <span class="text-slate-100">{{ entry.newer.tag }}</span>

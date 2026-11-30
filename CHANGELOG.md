@@ -1,5 +1,19 @@
 # Changelog
 
+## v2.41.1 (2026-11-30)
+
+- **Buttons are at least 44 px on touch screens**, so they are easier to hit.
+  With a mouse they keep their compact size.
+- **Log out** has its own line at the bottom of the menu on touch screens,
+  where it no longer fits beside the theme buttons.
+- **More room in windows between 640 and 1023 px wide**, with a mouse too. The
+  sidebar takes a third of the width there. On the Updates page, long names
+  shrank to a few pixels and "Copy pin" was cut off. On container pages, domain
+  names were squeezed. Their details now go below the name.
+- Where space is tight, a domain's status moves below its name on the Domains
+  page, the name of an alert channel gets its own line, and the catalog's page
+  buttons wrap.
+
 ## v2.41.0 (2026-11-30)
 
 ### Safer updates

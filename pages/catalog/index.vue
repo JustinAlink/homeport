@@ -321,7 +321,7 @@
       </div>
 
       <!-- pagination -->
-      <div v-if="pageCount > 1" class="mt-6 flex items-center justify-center gap-1.5 text-xs">
+      <div v-if="pageCount > 1" class="mt-6 flex flex-wrap items-center justify-center gap-1.5 text-xs">
         <button
           class="btn btn-sm"
           :disabled="page === 1"
@@ -330,7 +330,7 @@
         <button
           v-for="p in pageNumbers"
           :key="p.key"
-          class="btn btn-sm min-w-[2rem] px-2"
+          class="btn btn-sm min-w-[2rem] px-2 pointer-coarse:min-w-11"
           :class="p.n === page ? 'btn-accent' : p.n ? 'btn-ghost' : 'btn-ghost pointer-events-none'"
           :disabled="!p.n"
           @click="p.n && go(p.n)"

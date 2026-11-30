@@ -158,7 +158,7 @@
         </p>
         <div class="card overflow-hidden">
           <div class="row-list">
-            <div v-for="s in newerList" :key="s.id" class="flex flex-wrap items-center gap-x-3 gap-y-2 px-4 py-2.5 sm:flex-nowrap sm:px-5">
+            <div v-for="s in newerList" :key="s.id" class="flex flex-wrap items-center gap-x-3 gap-y-2 px-4 py-2.5 sm:px-5 lg:flex-nowrap">
               <ServiceIcon :name="s.displayName" :icon="s.icon" :size="28" :remote="svcData?.remoteIcons ?? true" />
               <div class="min-w-0 flex-1">
                 <NuxtLink :to="`/services/${encodeURIComponent(s.id)}?tab=update`" class="group block min-w-0">
@@ -175,7 +175,7 @@
                   class="link inline-flex items-center gap-1 text-[11.5px]"
                 >Changelog <Icon name="external" class="h-3 w-3" /></a>
               </div>
-              <VersionOffer :service="s" :entry="updates.entryFor(s)" compact class="w-full pl-10 sm:w-auto sm:shrink-0 sm:pl-0" />
+              <VersionOffer :service="s" :entry="updates.entryFor(s)" compact class="w-full pl-10 lg:w-auto lg:shrink-0 lg:pl-0" />
             </div>
           </div>
         </div>

@@ -36,7 +36,7 @@
             <Icon :name="r.ssl ? 'lock' : 'globe'" class="mt-0.5 h-4 w-4 shrink-0" :class="r.ssl ? 'text-ok' : 'text-slate-500'" />
             <div class="min-w-0 flex-1">
               <div class="flex flex-wrap items-center gap-x-3 gap-y-1">
-                <span v-for="d in r.domains" :key="d" class="inline-flex min-w-0 items-center gap-2">
+                <span v-for="d in r.domains" :key="d" class="inline-flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5">
                   <a
                     :href="urlOf(r, d)"
                     target="_blank"

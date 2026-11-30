@@ -197,6 +197,11 @@
   .btn > svg {
     @apply h-3.5 w-3.5 shrink-0;
   }
+  /* 44 px for fingers. A minimum, because some buttons set a smaller height of their own. */
+  .btn,
+  .segmented > button {
+    @apply pointer-coarse:min-h-11 pointer-coarse:min-w-11;
+  }
   .btn-sm {
     @apply h-7 gap-1 rounded-md px-2.5 text-xs;
   }
@@ -255,7 +260,7 @@
     @apply inline-flex items-center gap-0.5 rounded-lg border border-white/[0.08] bg-ink-950/60 p-0.5;
   }
   .segmented > button {
-    @apply inline-flex h-7 items-center gap-1.5 whitespace-nowrap rounded-md px-2.5 text-xs font-medium text-slate-400 transition-colors hover:text-slate-100;
+    @apply inline-flex h-7 items-center justify-center gap-1.5 whitespace-nowrap rounded-md px-2.5 text-xs font-medium text-slate-400 transition-colors hover:text-slate-100;
   }
   .segmented > button[aria-pressed='true'] {
     @apply bg-ink-800 text-slate-100 shadow-sm;

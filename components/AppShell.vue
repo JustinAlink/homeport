@@ -115,7 +115,7 @@
           <span class="min-w-0 truncate" :title="selfUpdate.msg.value">{{ selfUpdate.msg.value || 'updating…' }}</span>
         </div>
 
-        <div class="flex items-center gap-2">
+        <div class="flex items-center gap-2 pointer-coarse:flex-wrap">
           <div class="segmented segmented-sm" role="group" aria-label="Theme">
             <button
               v-for="t in themes"
@@ -131,7 +131,7 @@
           </button>
           <button
             v-if="!caps.forwardAuth"
-            class="btn btn-ghost btn-sm"
+            class="btn btn-ghost btn-sm pointer-coarse:w-full pointer-coarse:justify-start"
             title="Log out"
             @click="logout"
           ><Icon name="logout" class="h-3.5 w-3.5" /> Log out</button>

@@ -588,8 +588,8 @@
               :key="i"
               class="space-y-2 rounded-lg border border-white/[0.08] bg-ink-950/40 p-3"
             >
-              <div class="flex items-end gap-2">
-                <Field v-slot="{ id }" label="Name" class="flex-1">
+              <div class="flex flex-wrap items-end gap-2">
+                <Field v-slot="{ id }" label="Name" class="min-w-[10rem] flex-1">
                   <input :id="id" v-model="ch.name" class="input" placeholder="e.g. Discord #alerts" />
                 </Field>
                 <Field v-slot="{ id }" label="Type">
