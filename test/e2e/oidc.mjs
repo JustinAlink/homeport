@@ -169,8 +169,10 @@ const me = async (p) => (await p.request.get(`${BASE}/api/auth/me`)).json().catc
   check('exactly one account exists for bob, linked to the provider', bobs.length === 1 && bobs[0].sso.iss.startsWith(ISSUER), JSON.stringify(users))
   check('an SSO account has no password to try', !(await page.request.post(`${BASE}/api/auth/login`, { data: { username: 'bob', password: '' }, headers: { origin: BASE } })).ok())
   await page.goto(`${BASE}/settings?tab=security`)
-  await page.locator('#user-accounts').waitFor()
-  check('user accounts marks both SSO accounts (alice, bob)', (await page.locator('#user-accounts').getByText('SSO', { exact: true }).count()) === 2)
+  // the list loads after its section shows: wait for the rows, not the section
+  const marks = page.locator('#user-accounts').getByText('SSO', { exact: true })
+  await marks.nth(1).waitFor({ timeout: 10000 }).catch(() => {})
+  check('user accounts marks both SSO accounts (alice, bob)', (await marks.count()) === 2)
 }
 
 // In no allowed group: the provider let eve in, homeport does not
