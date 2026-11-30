@@ -479,7 +479,8 @@ count) groups them by compose project:
   labels) are not carried over, so the new image's own defaults apply.
 - **After an update homeport checks that the app works**: its health check passes or, without
   one, it stays up for 30 seconds. If it stops, keeps restarting or turns unhealthy, the
-  previous version is put back, and the failed version's last log lines are shown. In a stack,
+  previous version is put back, and the failed version's last log lines are shown (unless logs
+  are switched off). In a stack,
   every service the update changed goes back, so they keep matching versions. An app that is
   only slow to start is left running: it may be migrating its database. A rollback **can't undo
   changes the new version already made to its data**, so keep backups. Not covered: updates
@@ -510,8 +511,9 @@ count) groups them by compose project:
   applied or failed update is reported through your alert channels.
   - **New images wait 3 days first** (0 to 30, adjustable), so a bad or hacked release can be
     noticed and withdrawn. The wait counts from when homeport first sees an image; one that
-    keeps changing is installed after four times as long. A stack waits for all its new images.
-    Updates you start yourself never wait.
+    keeps changing is installed after four times as long. Right before installing, homeport
+    checks that the image is still the one that waited. A stack waits for all its new images,
+    and while one of its images can't be checked. Updates you start yourself never wait.
   - **A rolled-back image is skipped** until a newer one is out. The Updates page says so, and
     shows until when an image waits.
   The hour is the container's local time — set `TZ` on the homeport container if that

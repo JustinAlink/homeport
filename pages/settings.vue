@@ -558,7 +558,7 @@
             </label>
             <label v-if="form.alertDisk" class="field-label ml-6 block">
               Alert when this full (%)
-              <input v-model.number="form.alertDiskPercent" type="number" min="50" max="99" step="1" inputmode="numeric" class="input mt-1 max-w-[10rem] pointer-coarse:h-11" />
+              <input v-model.number="form.alertDiskPercent" type="number" min="50" max="99" step="1" inputmode="numeric" class="input mt-1 block max-w-[10rem] pointer-coarse:h-11" />
             </label>
           </div>
 
@@ -711,13 +711,13 @@
         <div v-if="form.autoUpdateEnabled" class="space-y-3 border-l-2 border-white/[0.06] pl-4">
           <label class="field-label">
             Daily window (server-local time)
-            <select v-model.number="form.autoUpdateHour" class="select" :class="['mt-1 max-w-[10rem]']">
+            <select v-model.number="form.autoUpdateHour" class="select mt-1 block max-w-[10rem]">
               <option v-for="h in 24" :key="h - 1" :value="h - 1">{{ String(h - 1).padStart(2, '0') }}:00 – {{ String(h - 1).padStart(2, '0') }}:59</option>
             </select>
           </label>
           <label class="field-label">
             Wait before installing a new image (days)
-            <input v-model.number="form.autoUpdateMinAgeDays" type="number" min="0" max="30" step="1" inputmode="numeric" class="input mt-1 max-w-[10rem] pointer-coarse:h-11" aria-describedby="min-age-hint" />
+            <input v-model.number="form.autoUpdateMinAgeDays" type="number" min="0" max="30" step="1" inputmode="numeric" class="input mt-1 block max-w-[10rem] pointer-coarse:h-11" aria-describedby="min-age-hint" />
           </label>
           <p id="min-age-hint" class="text-xs text-slate-500">
             Time for a bad or hacked release to be noticed and withdrawn. Counted from when homeport first sees the image;

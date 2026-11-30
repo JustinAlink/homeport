@@ -49,7 +49,7 @@ try {
   await save()
   check('a different server drops the stored password', !stored().traefikApiPassword, String(stored().traefikApiPassword))
 
-  await proxy().getByRole('button', { name: 'Test provider' }).click(); await wait(800)
+  await proxy().getByRole('button', { name: 'Test domain sources' }).click(); await wait(800)
   check('test provider answers', /Demo: 9 route/.test(await proxy().innerText()))
 
   for (const [value, text] of [['caddy-docker-proxy', /caddy_0/], ['pangolin', /pangolin\.public-resources/]]) {

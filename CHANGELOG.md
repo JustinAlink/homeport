@@ -8,7 +8,7 @@
   previous version back if it doesn't. Working means its health check passes
   or, without one, that it stays up for 30 seconds. An app that stops, keeps
   restarting or turns unhealthy is rolled back, and the failed version's last
-  log lines are shown. One that is only slow to start is left running, as it
+  log lines are shown (unless logs are switched off). One that is only slow to start is left running, as it
   may be migrating its database. This covers image updates of stacks (Pull &
   up and auto-update), and updates and version switches of other containers.
   - In a stack, every service the update changed goes back, so they keep
@@ -21,8 +21,11 @@
 - **Auto-update waits 3 days before it installs a new image** (Settings,
   Updates: 0 to 30 days). That leaves time for a bad or hacked release to be
   noticed. The wait counts from when homeport first sees the image. An image
-  that keeps changing is installed after four times the wait, and a stack
-  waits for all its new images. Updates you start yourself never wait.
+  that keeps changing is installed after four times the wait. Right before
+  installing, homeport checks that the image is still the one that waited. A
+  stack waits for all its new images, and also while one of its images can't
+  be checked, as its pull would install that one too. Updates you start
+  yourself never wait.
   **If you use auto-update, updates already waiting also start their 3 days
   after you install this version. Set it to 0 for the old behaviour.**
 - **Auto-update skips a version it rolled back** until a newer image is out.
@@ -62,6 +65,9 @@
 
 ### Fixes
 
+- Text from containers can no longer notify people through Discord or Slack.
+  A container can choose its own name (`hub.name`), so a name like
+  `@everyone` could.
 - A project update on the stack page (containers homeport has no compose file
   for) showed a green "Update finished" even when one had failed.
 - Operations that are quiet for a while, such as a big download, no longer

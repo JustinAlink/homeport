@@ -60,7 +60,7 @@ If the API sits behind a `basicAuth` middleware, add the login:
 The same fields are under **Settings, Proxy** (choose "Traefik (API)"), and per host in the
 multi-host list. The password is stored in `settings.json`, never sent back to the browser,
 and kept on save only while the URL points at the same server: change the URL to another
-server and it has to be typed again. **Test provider** tries what is on screen before you save.
+server and it has to be typed again. **Test domain sources** tries what is on screen before you save.
 
 How routes are read:
 
