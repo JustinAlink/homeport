@@ -43,7 +43,7 @@
 <script setup lang="ts">
 import { NuxtLink as NuxtLinkC } from '#components'
 
-interface AlertRow { id: string; name: string; host?: string; kind: string; from: string; to: string; at: number; held?: boolean }
+interface AlertRow { id: string; name: string; host?: string; kind: string; from: string; to: string; at: number; why?: string; held?: boolean }
 interface OpRow { id: string; title: string; done: boolean; ok: boolean | null; startedAt: number; finishedAt: number }
 
 const FILTERS = [
@@ -87,9 +87,9 @@ function eventRow(e: AlertRow): Row {
 function eventRowBase(e: AlertRow): Row {
   switch (e.kind) {
     case 'down':
-      return { at: e.at, icon: 'x', cls: 'text-red-400', text: `${e.name} went down (${e.from} → ${e.to})`, host: e.host, group: 'status' }
+      return { at: e.at, icon: 'x', cls: 'text-red-400', text: `${e.name} went down${e.why ? `: ${e.why}` : ''} (${e.from} → ${e.to})`, host: e.host, group: 'status' }
     case 'unhealthy':
-      return { at: e.at, icon: 'alert', cls: 'text-amber-300', text: `${e.name} became unhealthy`, host: e.host, group: 'status' }
+      return { at: e.at, icon: 'alert', cls: 'text-amber-300', text: `${e.name} became unhealthy${e.why ? `: ${e.why}` : ''}`, host: e.host, group: 'status' }
     case 'recovered':
       return { at: e.at, icon: 'check', cls: 'text-ok', text: `${e.name} recovered (${e.from} → ${e.to})`, host: e.host, group: 'status' }
     case 'domain-down':
@@ -115,6 +115,12 @@ function eventRowBase(e: AlertRow): Row {
       return { at: e.at, icon: 'lock', cls: 'text-ok', text: `certificate for ${e.name} renewed, ${e.to}`, host: e.host, group: 'status' }
     case 'cert-invalid':
       return { at: e.at, icon: 'alert', cls: 'text-red-400', text: `certificate for ${e.name} is no longer trusted (${certErrorText(e.to) || e.to})`, host: e.host, group: 'status' }
+    case 'disk-low':
+      return { at: e.at, icon: 'database', cls: 'text-amber-300', text: `${e.name} is ${e.to}`, host: e.host, group: 'status' }
+    case 'disk-ok':
+      return { at: e.at, icon: 'database', cls: 'text-ok', text: `${e.name} has space again: ${e.to}`, host: e.host, group: 'status' }
+    case 'cleanup':
+      return { at: e.at, icon: 'trash', cls: e.from === 'failed' ? 'text-red-400' : 'text-ok', text: `${e.name}${e.from === 'failed' ? ' failed' : ''}: ${e.to}`, host: e.host, group: 'ops' }
     case 'silence':
       // the server writes the end time as ISO: show it in the reader's time
       return { at: e.at, icon: 'bell-off', cls: 'text-slate-400', text: `${e.name}: ${e.to.replace(/until (\d{4}-\d\d-\d\dT[\d:.]+Z)/, (_m, iso) => untilText(Date.parse(iso), e.at))}`, host: e.host, group: 'status' }
@@ -124,6 +130,8 @@ function eventRowBase(e: AlertRow): Row {
 }
 
 function opRow(o: OpRow): Row {
+  // "update container plex", "switch container plex to 2.1" (updates/apply and switch)
+  const container = /^(?:update|switch) container (\S+)/.exec(o.title)?.[1]
   const dur = o.done && o.finishedAt ? ` (${Math.max(1, Math.round((o.finishedAt - o.startedAt) / 1000))}s)` : ''
   return {
     at: o.startedAt,
@@ -131,8 +139,9 @@ function opRow(o: OpRow): Row {
     cls: o.done ? (o.ok ? 'text-ok' : 'text-red-400') : 'animate-spin text-amber-300',
     text: `${o.title}${o.done ? (o.ok ? ` finished${dur}` : ` failed${dur}`) : ', running…'}`,
     group: 'ops',
-    // op titles are "<verb> <stack>"; a deleted stack has no page to open
-    stack: /^delete /.test(o.title) ? undefined : o.title.split(' ').pop(),
+    name: container,
+    // other op titles are "<verb> <stack>"; a deleted stack has no page to open
+    stack: container || /^delete /.test(o.title) ? undefined : o.title.split(' ').pop(),
   }
 }
 

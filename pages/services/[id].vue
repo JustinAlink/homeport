@@ -445,6 +445,7 @@
             <button v-if="updatesEnabled" :disabled="checking" class="btn" @click="checkNow">
               <Icon name="refresh" :class="checking ? 'animate-spin' : ''" /> {{ checking ? 'Checking…' : 'Check now' }}
             </button>
+            <span v-if="applyLine" role="status" class="min-w-0 break-words text-xs text-slate-400">{{ applyLine }}</span>
           </div>
           <p v-if="updateEntry?.status === 'update' && composeProject && stackChecked && !stackManaged" class="border-t border-white/[0.06] px-4 py-3 text-xs leading-relaxed text-slate-500 sm:px-5">
             Part of the stack “{{ composeProject }}”, whose compose file homeport can't see: updating pulls the image and recreates
@@ -950,6 +951,7 @@ async function checkNow() {
 }
 
 const applySteps = ref<{ step: string; ok: boolean; detail?: string }[]>([])
+const applyLine = ref('') // what a running update is doing
 // What the pending update actually is (a rebuild, a step within a line, or unknown)
 const updateExplain = computed(() =>
   service.value && updateEntry.value?.status === 'update' ? explainUpdate(service.value.image, updateEntry.value.tagKind) : null,
@@ -969,32 +971,26 @@ async function onVersionSwitched(r: { ok: boolean; newId?: string }) {
 }
 
 async function apply() {
-  if (!(await confirm({ message: `Update “${service.value?.displayName}” to the latest image? The container will be recreated.`, confirmLabel: 'Update' }))) return
+  if (!(await confirm({ message: `Update “${service.value?.displayName}” to the latest image? The container is recreated, and the current version is put back if the new one doesn't work.`, confirmLabel: 'Update' }))) return
   applying.value = true
   applySteps.value = []
-  try {
-    const r = await $fetch<{ steps: typeof applySteps.value; newId?: string }>('/api/updates/apply', {
-      method: 'POST',
-      body: { id, image: service.value?.image },
-    })
-    applySteps.value = r.steps
-    await Promise.all([refresh(), updates.refresh()])
-    if (r.newId) {
-      const sep = id.indexOf('::')
-      const hostPrefix = sep >= 0 ? id.slice(0, sep) : 'default'
-      newPage.value = `/services/${encodeURIComponent(`${hostPrefix}::${r.newId}`)}`
-      if (r.steps.every((s) => s.ok)) {
-        // clean update — follow the container to its new id
-        redirecting.value = true
-        timers.later(() => navigateTo(newPage.value, { replace: true }), 1500)
-      }
+  applyLine.value = 'Starting…'
+  const r = await runContainerUpdate('/api/updates/apply', { id, image: service.value?.image }, (line) => (applyLine.value = line))
+  applySteps.value = r.steps
+  if (r.state !== 'ok') toast.error(r.error)
+  await Promise.all([refresh(), updates.refresh()])
+  if (r.newId) {
+    const sep = id.indexOf('::')
+    const hostPrefix = sep >= 0 ? id.slice(0, sep) : 'default'
+    newPage.value = `/services/${encodeURIComponent(`${hostPrefix}::${r.newId}`)}`
+    if (r.steps.every((s) => s.ok)) {
+      // clean update: follow the container to its new id
+      redirecting.value = true
+      timers.later(() => navigateTo(newPage.value, { replace: true }), 1500)
     }
-  } catch (e: any) {
-    applySteps.value = e?.data?.data?.steps || []
-    toast.error(errMsg(e, 'Update failed'))
-  } finally {
-    applying.value = false
   }
+  applying.value = false
+  applyLine.value = ''
 }
 
 // --- environment tab ---

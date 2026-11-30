@@ -1,10 +1,13 @@
 import { getConfig } from '../utils/config'
 import { getUpdateMap } from '../utils/updates'
-import { demoUpdates } from '../utils/demo'
+import { rolledBackUpdates } from '../utils/auto-update'
+import { demoRolledBack, demoUpdates } from '../utils/demo'
 
-// Current image-update statuses, keyed `${hostId}|${image}`.
+// Current image-update statuses, keyed `${hostId}|${image}`, and the updates
+// auto-update holds back because they were rolled back.
 export default defineEventHandler(() => {
   const cfg = getConfig()
   if (!cfg.updateCheckEnabled && !cfg.demo) return { enabled: false, entries: {} }
-  return { enabled: true, entries: cfg.demo ? demoUpdates() : getUpdateMap() }
+  if (cfg.demo) return { enabled: true, entries: demoUpdates(), rolledBack: demoRolledBack }
+  return { enabled: true, entries: getUpdateMap(), rolledBack: rolledBackUpdates() }
 })

@@ -194,9 +194,9 @@
       <!-- whole-project update progress -->
       <div v-if="updLines.length || updRunning" class="card mb-5 overflow-hidden">
         <div class="card-header">
-          <span class="flex items-center gap-2 text-[13px] font-medium" :class="updRunning ? 'text-slate-200' : 'text-ok'">
-            <Icon :name="updRunning ? 'refresh' : 'check'" class="h-3.5 w-3.5" :class="updRunning ? 'animate-spin' : ''" />
-            {{ updRunning ? 'Updating containers…' : 'Update finished' }}
+          <span class="flex items-center gap-2 text-[13px] font-medium" :class="updRunning ? 'text-slate-200' : updFailed ? 'text-red-300' : 'text-ok'">
+            <Icon :name="updRunning ? 'refresh' : updFailed ? 'alert' : 'check'" class="h-3.5 w-3.5" :class="updRunning ? 'animate-spin' : ''" />
+            {{ updRunning ? 'Updating containers…' : updFailed ? 'Finished with problems' : 'Update finished' }}
           </span>
         </div>
         <pre class="max-h-64 overflow-y-auto whitespace-pre-wrap bg-ink-950/60 px-4 py-3 font-mono text-[11.5px] leading-relaxed text-slate-300">{{ updLines.join('\n') }}</pre>
@@ -369,20 +369,21 @@ const serviceTotal = computed(() => rows.value.length + missingRows.value.length
 const updatable = computed(() => rows.value.filter((s) => updates.entryFor(s)?.status === 'update'))
 const updLines = ref<string[]>([])
 const updRunning = ref(false)
+const updFailed = ref(false)
 async function updateAll() {
   const targets = [...updatable.value]
   if (!targets.length) return
-  if (!(await confirm({ message: `Update ${targets.length} container${targets.length > 1 ? 's' : ''} in “${name}” to the latest images? Each is pulled and recreated in place.`, confirmLabel: 'Update all' }))) return
+  if (!(await confirm({ message: `Update ${targets.length} container${targets.length > 1 ? 's' : ''} in “${name}” to the latest images? Each is pulled and recreated in place; one that doesn't work goes back to its current version.`, confirmLabel: 'Update all' }))) return
   updRunning.value = true
+  updFailed.value = false
   updLines.value = []
   for (const s of targets) {
-    updLines.value.push(`${s.displayName}: pulling and recreating…`)
-    try {
-      await $fetch('/api/updates/apply', { method: 'POST', body: { id: s.id, image: s.image } })
-      updLines.value[updLines.value.length - 1] = `${s.displayName}: updated`
-    } catch (e: any) {
-      updLines.value[updLines.value.length - 1] = `${s.displayName}: FAILED — ${errMsg(e, 'update failed')}`
-    }
+    const i = updLines.value.push('') - 1
+    const show = (line: string) => (updLines.value[i] = `${s.displayName}: ${line}`)
+    show('starting…')
+    const r = await runContainerUpdate('/api/updates/apply', { id: s.id, image: s.image }, show)
+    show(r.state === 'ok' ? 'updated' : r.error)
+    if (r.state !== 'ok') updFailed.value = true
     await svcRefresh()
   }
   updRunning.value = false

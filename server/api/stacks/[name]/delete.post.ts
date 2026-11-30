@@ -1,7 +1,8 @@
 import { getConfig } from '../../../utils/config'
 import { getHosts } from '../../../utils/hosts'
 import { listContainersFor } from '../../../utils/docker'
-import { readStack, runCompose, deleteStackDir, selfProject } from '../../../utils/stacks'
+import { assertStackFree, readStack, runCompose, deleteStackDir, selfProject, stackKey, stackLock } from '../../../utils/stacks'
+import { ContainerBusyError } from '../../../utils/container-lock-core'
 import { listNetworksFor, removeNetworkFor } from '../../../utils/networks'
 import { leftoverProjectNetworks } from '../../../utils/networks-core'
 import { deleteRoutesForUpstreams } from '../../../utils/proxy-admin/cleanup'
@@ -57,7 +58,13 @@ export default defineEventHandler(async (event) => {
     }
   }
 
-  const opId = startOp(`delete ${name}`, async (emit) => {
+  try {
+    assertStackFree(name)
+  } catch (e: any) {
+    if (e instanceof ContainerBusyError) throw createError({ statusCode: 409, statusMessage: e.message })
+    throw e
+  }
+  const opId = startOp(`delete ${name}`, (emit) => stackLock.run([stackKey(name)], 'a delete', async () => {
     const args = ['down', '--remove-orphans']
     if (opts.volumes) args.push('--volumes')
     if (opts.images) args.push('--rmi', 'all')
@@ -87,6 +94,6 @@ export default defineEventHandler(async (event) => {
     forgetStack(name) // its webhook URL must not come back with a new stack of the same name
     emit(`removed stack directory for "${name}"${opts.volumes ? '' : ' (named volumes kept)'}`)
     return true
-  })
+  }))
   return { opId }
 })

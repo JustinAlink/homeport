@@ -2,15 +2,16 @@
 
 homeport shows which domain points at which container by reading your reverse proxy. Besides
 the config readers in the main [README](../README.md) (Nginx Proxy Manager, plain Nginx, a
-Caddyfile, a Traefik dynamic file, Traefik Docker labels), it reads three more sources:
+Caddyfile, a Traefik dynamic file, Traefik Docker labels), it reads four more sources:
 
 | Source | What it reads | How to enable |
 |---|---|---|
 | **Traefik (API)** | Every router and service Traefik is running, from all its providers at once | `HOMEPORT_TRAEFIK_API_URL=http://traefik:8080` |
 | **caddy-docker-proxy (labels)** | `caddy` / `caddy_N` labels on your containers | automatic when a caddy-docker-proxy container runs on the host |
 | **Pangolin (labels)** | `pangolin.public-resources.*` blueprint labels on your containers | automatic when a Newt or pangolin site container runs on the host |
+| **Cloudflare Tunnel** | The tunnel's routes, from cloudflared's config file or Cloudflare's API | `HOMEPORT_CLOUDFLARED_CONFIG`, or an account ID, tunnel ID and API token |
 
-All three are **read-only**: homeport shows their domains but never creates or edits routes
+All four are **read-only**: homeport shows their domains but never creates or edits routes
 through them. Domain management (Settings, Proxy management) keeps working through whichever
 writable proxy you configured (NPM, Caddy's admin API, a Traefik dynamic file).
 
@@ -20,8 +21,8 @@ each entry under "Domains without a container" on the dashboard.
 With several proxies on one host, each domain is handled by its own: the domain check's
 fallback (when the server can't reach its own public address) asks the proxy that serves that
 source, and "the proxy can't reach this container" is judged for that container (Newt for a
-Pangolin route). Pangolin domains are checked at their public address only, since they arrive
-through the tunnel. Tested with Traefik 3.8, caddy-docker-proxy 2.13 and Newt 1.20.
+Pangolin route, cloudflared for a Cloudflare Tunnel). Pangolin and Cloudflare Tunnel domains are
+checked at their public address only, since they arrive through the tunnel. Tested with Traefik 3.8, caddy-docker-proxy 2.13 and Newt 1.20.
 
 ## Traefik API
 
@@ -137,6 +138,55 @@ container running `newt`) exists on the host. Choose "Pangolin (labels)" to read
 that check. Resources made in Pangolin's dashboard, rather than labels, are not visible to
 homeport.
 
+## Cloudflare Tunnel
+
+A tunnel keeps its routes in one of two places. Use the one that fits yours:
+
+**In a config file** (a locally managed tunnel). Mount cloudflared's `config.yml` read-only, and
+only that file: the tunnel's credentials usually sit next to it.
+
+```yaml
+services:
+  homeport:
+    volumes:
+      - /etc/cloudflared/config.yml:/cloudflared/config.yml:ro
+    environment:
+      HOMEPORT_CLOUDFLARED_CONFIG: /cloudflared/config.yml
+```
+
+**In the Cloudflare dashboard** (a tunnel that runs with only a token). homeport reads it through
+Cloudflare's API:
+
+| Variable | Meaning |
+|---|---|
+| `HOMEPORT_CLOUDFLARE_ACCOUNT_ID` | Your account ID (32 letters and digits) |
+| `HOMEPORT_CLOUDFLARE_TUNNEL_ID` | The tunnel's ID (a UUID) |
+| `HOMEPORT_CLOUDFLARE_API_TOKEN` | An API token with only the account permission **Cloudflare Tunnel: Read** |
+
+This is not the tunnel token cloudflared runs with: that one can run the tunnel. The API token is
+sent to `api.cloudflare.com` only, stored in `settings.json`, never sent back to the browser, and
+has to be typed again when you change the account ID. Set one tunnel, the one on this machine:
+another machine's `localhost` would be matched to the wrong containers.
+
+All of these are also under **Settings, Reverse proxy**. With both set, the file is used. In a
+multi-host setup the tunnel belongs to the first host.
+
+How routes are read:
+
+- As cloudflared does: the first rule that matches wins, so a wildcard above a hostname takes its
+  traffic. Where a hostname has rules per path, the rule without a path is the one shown.
+- Only `http://` and `https://` services. `ssh://`, `tcp://`, `unix:`, `http_status:` and the like
+  aren't websites. A wildcard alone (`*.example.com`) is skipped: it is no address to open.
+- `localhost` and `host.docker.internal` go to the container that publishes the port; any other
+  name is a container name.
+- **A domain another source already has stays with that source.** Tunnels often just point at
+  Traefik or Nginx Proxy Manager, which know the app the domain ends at.
+- The API is asked at most every 5 minutes. If it can't be reached, the last known domains stay.
+- A domain behind Cloudflare Access counts as protected by a login in the exposure report.
+
+The rules were checked against cloudflared 2026.11.2. The API's answers follow Cloudflare's
+documentation; only its refusal of a wrong token was tried for real.
+
 ## How sources combine
 
 - One **primary** source per host, chosen as before: `DOMAIN_PROVIDER` if set, else the first of
@@ -145,6 +195,7 @@ homeport.
 - **caddy-docker-proxy and Pangolin labels are added on top** whenever their container is on the
   host, whatever the primary is. A host can serve some apps through NPM and others through a
   Pangolin tunnel; both show.
+- **A Cloudflare Tunnel is added last**, and only with domains no other source has.
 - The dashboard header names every source that found something, e.g.
   "domains via Nginx Proxy Manager + Pangolin".
 - The same domain from two sources shows once per container, HTTPS winning.

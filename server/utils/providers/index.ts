@@ -6,7 +6,10 @@ import { createCaddyProvider } from './caddy'
 import { createNginxProvider } from './nginx'
 import { createTraefikFileProvider } from './traefik-file'
 import { createTraefikApiProvider } from './traefik-api'
+import { CLOUDFLARE_SOURCE, readTunnelRoutes, tunnelConfigured, withoutKnown, type TunnelConfig } from './cloudflare'
 import { planSources, readLabelSources, type SourcePlan, type SourceResult } from './sources-core'
+import { getConfig } from '../config'
+import { getHosts } from '../hosts'
 import { log } from '../log'
 
 // How sources are chosen and combined is decided in sources-core.ts (pure). This
@@ -38,6 +41,16 @@ export interface SourceRead extends SourceResult {
 // last error per host + source, so a proxy API that is down logs once, not every tick
 const lastError = new Map<string, string>()
 
+function noteError(host: HostConfig, name: string, error?: string) {
+  const key = `${host.id}|${name}`
+  if (!error) {
+    if (lastError.delete(key)) log.info('domains', `${name} on ${host.name} answers again`)
+    return
+  }
+  if (lastError.get(key) !== error) log.warn('domains', `${name} on ${host.name}: ${error}`)
+  lastError.set(key, error)
+}
+
 /**
  * Read the primary source. Fails open: an unreachable Traefik API means no domains
  * from it, never a host marked offline (the domains are cosmetic, the containers
@@ -45,22 +58,45 @@ const lastError = new Map<string, string>()
  */
 export async function readPrimary(host: HostConfig, provider: DomainProvider | null): Promise<SourceRead | null> {
   if (!provider) return null
-  const key = `${host.id}|${provider.name}`
   try {
     const routes = (await provider.getRoutes()).map((r) => (r.source ? r : { ...r, source: provider.name }))
-    if (lastError.delete(key)) log.info('domains', `${provider.name} on ${host.name} answers again`)
+    noteError(host, provider.name)
     return { name: provider.name, routes, configured: true }
   } catch (e: any) {
     const message = String(e?.message || e)
-    if (lastError.get(key) !== message) log.warn('domains', `${provider.name} on ${host.name}: ${message}`)
-    lastError.set(key, message)
+    noteError(host, provider.name, message)
     return { name: provider.name, routes: [], configured: true, error: message }
   }
 }
 
-/** Every source of one host over its container list: the primary first, then labels. */
-export async function readHostSources(host: HostConfig, containers: RawContainer[] | Promise<RawContainer[]>): Promise<SourceRead[]> {
+/** The saved Cloudflare Tunnel. It is the first host's: homeport has one for the machine it runs with. */
+export function savedTunnel(host: HostConfig): TunnelConfig | null {
+  if (host.id !== getHosts()[0]?.id) return null
+  const c = getConfig()
+  return { configPath: c.cloudflaredConfigPath, accountId: c.cloudflareAccountId, tunnelId: c.cloudflareTunnelId, token: c.cloudflareApiToken }
+}
+
+/**
+ * Every source of one host over its container list: the primary first, then
+ * labels, then a Cloudflare Tunnel, which only adds domains the others don't
+ * have. `test` tries tunnel settings that may not be saved, past the cache.
+ */
+export async function readHostSources(
+  host: HostConfig,
+  containers: RawContainer[] | Promise<RawContainer[]>,
+  test?: { tunnel: TunnelConfig | null },
+): Promise<SourceRead[]> {
   const plan = planSources(host)
-  const [list, primary] = await Promise.all([containers, readPrimary(host, primaryProviderFor(host, plan))])
-  return [...(primary ? [primary] : []), ...readLabelSources(plan, list)]
+  const tunnel = test ? test.tunnel : savedTunnel(host)
+  const [list, primary, tunnelRead] = await Promise.all([
+    containers,
+    readPrimary(host, primaryProviderFor(host, plan)),
+    tunnel && tunnelConfigured(tunnel) ? readTunnelRoutes(tunnel, !!test) : null,
+  ])
+  const out: SourceRead[] = [...(primary ? [primary] : []), ...readLabelSources(plan, list)]
+  if (tunnelRead) {
+    if (!test) noteError(host, CLOUDFLARE_SOURCE, tunnelRead.error)
+    out.push({ name: CLOUDFLARE_SOURCE, configured: true, routes: withoutKnown(tunnelRead.routes, out.flatMap((s) => s.routes)), error: tunnelRead.error })
+  }
+  return out
 }

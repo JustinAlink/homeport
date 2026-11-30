@@ -18,6 +18,11 @@ export interface PersistedSettings {
   nginxConfDir?: string
   traefikFilePath?: string
   /** Traefik API (read-only domain source), optional basic auth */
+  /** Cloudflare Tunnel: cloudflared's config.yml, or the API of a dashboard-managed tunnel */
+  cloudflaredConfigPath?: string
+  cloudflareAccountId?: string
+  cloudflareTunnelId?: string
+  cloudflareApiToken?: string
   traefikApiUrl?: string
   traefikApiUser?: string
   traefikApiPassword?: string
@@ -53,10 +58,19 @@ export interface PersistedSettings {
   alertDomains?: boolean
   /** certificate expiry and trust alerts */
   alertCerts?: boolean
+  alertDisk?: boolean
+  alertDiskPercent?: number
+  /** send the last log lines with down and unhealthy alerts (off: they leave for other services) */
+  alertLogs?: boolean
   /** Scheduled automatic updates. */
   autoUpdateEnabled?: boolean
   autoUpdateHour?: number
   autoUpdateTargets?: string[]
+  autoUpdateMinAgeDays?: number
+  /** daily: remove images without a name that nothing used for a week */
+  cleanupImages?: boolean
+  /** daily: remove build cache nothing used for a week */
+  cleanupBuildCache?: boolean
   alertTransitions?: { down?: boolean; unhealthy?: boolean; recovered?: boolean }
   alertDebounceSamples?: number
   alertCooldownSec?: number

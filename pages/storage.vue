@@ -2,7 +2,7 @@
   <div class="page">
     <PageHeader title="Storage">
       <template #subtitle>
-        Volumes and images on this host. Deleting a stack or container keeps its volumes and images unless you said
+        Disk space, volumes and images on this host. Deleting a stack or container keeps its volumes and images unless you said
         otherwise; leftovers show up here as <span class="text-amber-300">unused</span>.
       </template>
       <template v-if="gateCaps.stacks || !gateLoaded" #actions>
@@ -16,6 +16,27 @@
     <div v-else-if="!loaded" class="space-y-3"><div class="grid grid-cols-2 gap-3 lg:grid-cols-4"><div v-for="i in 4" :key="i" class="card h-[88px]" /></div><div class="card h-64" /></div>
 
     <template v-else>
+      <!-- disks of homeport's own machine -->
+      <div v-if="disks.length" class="mb-3 grid gap-3" :class="disks.length > 1 ? 'md:grid-cols-2' : ''">
+        <div v-for="d in disks" :key="d.id" class="card p-4">
+          <div class="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-0.5">
+            <p class="text-xs font-medium text-slate-400">{{ d.name }}</p>
+            <p class="text-xs tabular-nums text-slate-400">{{ formatBytes(d.free) }} free of {{ formatBytes(d.total) }}</p>
+          </div>
+          <div
+            class="mt-2 h-1.5 overflow-hidden rounded-full bg-white/[0.06]"
+            role="meter"
+            :aria-label="`${d.name} used`"
+            aria-valuemin="0"
+            aria-valuemax="100"
+            :aria-valuenow="d.percent"
+          >
+            <div class="h-full rounded-full" :class="d.percent >= 90 ? 'bg-red-400' : d.percent >= 80 ? 'bg-amber-400' : 'bg-ok'" :style="{ width: `${d.percent}%` }" />
+          </div>
+          <p class="mt-1.5 text-[11.5px] tabular-nums" :class="d.percent >= 90 ? 'text-red-300' : d.percent >= 80 ? 'text-amber-300' : 'text-slate-400'">{{ d.percent }}% full</p>
+        </div>
+      </div>
+
       <!-- summary -->
       <div class="mb-6 grid grid-cols-2 gap-3 lg:grid-cols-4">
         <div class="card p-4">
@@ -128,7 +149,8 @@
       </section>
       <p class="mt-4 text-xs text-slate-500">
         Removal refuses anything still referenced by a container (running or stopped). Volumes hold your data, so deleting one
-        is forever. Images are just downloads; removing an unused one costs a re-pull at most.
+        is forever. Images are just downloads; removing an unused one costs a re-pull at most. homeport can remove old
+        leftovers every day: <NuxtLink to="/settings?tab=updates#cleanup" class="link">Settings → Updates</NuxtLink>.
       </p>
     </template>
     </CapabilityGate>
@@ -153,6 +175,9 @@ interface ImgRow {
   attached: { id: string; name: string }[]
 }
 
+interface DiskRow { id: string; name: string; total: number; free: number; percent: number }
+
+const disks = ref<DiskRow[]>([])
 const volumes = ref<VolRow[]>([])
 const images = ref<ImgRow[]>([])
 const sizes = ref<Record<string, number>>({})
@@ -184,7 +209,8 @@ function ago(ms: number): string {
 async function load() {
   loading.value = true
   try {
-    const r = await $fetch<{ volumes: VolRow[]; images: ImgRow[] }>('/api/storage')
+    const r = await $fetch<{ volumes: VolRow[]; images: ImgRow[]; disks: DiskRow[] }>('/api/storage')
+    disks.value = r.disks
     volumes.value = r.volumes
     images.value = r.images
     error.value = ''

@@ -2,11 +2,12 @@ import type { Service, StatsMap, HostStats } from '~/types/service'
 import { buildServices } from './compose'
 import { collectStats } from './stats'
 import { recordHistory } from './history'
-import { evaluateAlerts, evaluateDomainAlerts } from './alerts'
+import { evaluateAlerts, evaluateDiskAlerts, evaluateDomainAlerts } from './alerts'
 import { recordStatusPage } from './status-domains'
 import { runUpdateSweep } from './updates'
 import { maybeAutoUpdate } from './auto-update'
 import { runCertChecks } from './certs'
+import { maybeCleanup } from './cleanup'
 import { maybeAutoSync } from './git-webhooks'
 import { guard } from './guard'
 import { log } from './log'
@@ -68,6 +69,7 @@ const tick = guard(async () => {
   await stage('history', () => recordHistory(snap))
   await stage('alerts', () => evaluateAlerts(snap))
   await stage('domain-alerts', () => evaluateDomainAlerts(snap))
+  await stage('disk-alerts', () => evaluateDiskAlerts(snap))
   // after the domain alerts: their checks fill the ping cache this stage reuses
   await stage('status-page', () => recordStatusPage(snap))
   // Update work runs beside the tick, not inside it: a multi-GB pull at the
@@ -90,6 +92,8 @@ async function updateChain(): Promise<void> {
   await stage('update-sweep', () => runUpdateSweep(false))
   // once per day in its configured hour + no-op unless autoUpdateEnabled
   await stage('auto-update', () => maybeAutoUpdate())
+  // once a day + no-op unless switched on; after the update, which it must not overlap
+  await stage('cleanup', () => maybeCleanup())
 }
 
 /** Guarded single tick used by the background plugin. A collectOnce failure rejects (logged by the caller). */

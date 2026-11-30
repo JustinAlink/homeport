@@ -8,6 +8,10 @@ export interface AlertEvent {
   from: string
   to: string
   at: number // unix ms
+  /** down/unhealthy: Docker's explanation, e.g. "out of memory, exit code 137" */
+  why?: string
+  /** the app's last output, cleaned for outside services (setting alertLogs); sent, never stored */
+  log?: string
   /** happened during a pause or maintenance window: logged at once, sent when it ended */
   held?: boolean
 }

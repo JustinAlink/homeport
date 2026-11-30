@@ -7,7 +7,7 @@
 **A zero-config status hub for your self-hosted Docker fleet — no tiles to configure.**
 
 [![CI](https://github.com/JustinAlink/homeport/actions/workflows/ci.yml/badge.svg)](https://github.com/JustinAlink/homeport/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/badge/release-v2.37.1-2ea44f)](https://github.com/JustinAlink/homeport/releases)
+[![Release](https://img.shields.io/github/v/release/JustinAlink/homeport?color=2ea44f)](https://github.com/JustinAlink/homeport/releases)
 [![Image](https://img.shields.io/badge/ghcr.io-justinalink%2Fhomeport-2496ED?logo=docker&logoColor=white)](https://github.com/JustinAlink/homeport/pkgs/container/homeport)
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE)
 
@@ -55,12 +55,12 @@ all live and builds the page for you. **Zero tiles to configure.**
 
 ### 🔎 Discover & monitor
 - **Auto-discovery** — every container appears on its own: name, image, status, health, ports.
-- **Automatic domains**: homeport reads your reverse proxy, so it already knows `webapp → app.example.com`: Nginx Proxy Manager, nginx, Caddy, Traefik (labels, file or API), caddy-docker-proxy and Pangolin.
+- **Automatic domains**: homeport reads your reverse proxy, so it already knows `webapp → app.example.com`: Nginx Proxy Manager, nginx, Caddy, Traefik (labels, file or API), caddy-docker-proxy, Pangolin and Cloudflare Tunnels.
 - **Live** — updates the instant a container starts, stops, or goes unhealthy (Docker events, not polling).
 - **Graphs & uptime**: per-container CPU/RAM sparklines, per-stack totals, and a fleet graph from 1 hour to 30 days (containers vs. whole-machine, straight from procfs). Every container gets an uptime figure for 24 hours, 7 and 30 days with a bar per day, and Prometheus can scrape it all from `/api/metrics`. [Details](docs/history-and-metrics.md).
 - **Find anything fast**: <kbd>Ctrl</kbd>/<kbd>⌘</kbd>+<kbd>K</kbd> jumps to any container, stack or page and runs actions ("restart sonarr", "jelly logs"); <kbd>?</kbd> lists every shortcut. The dashboard filters by status, flags what needs attention, pins favourites to the top, and switches between cards and a dense list.
-- **Alerts**: down / unhealthy / recovered over Discord, Slack, ntfy, Apprise (Gotify/Pushover/Telegram/…), custom webhooks, or email, with anti-flap debounce.
-  TLS certificates are watched too (expiring, renewed, no longer trusted). Snooze one app while you work on it, pause everything for an hour, or set weekly maintenance windows.
+- **Alerts**: down / unhealthy / recovered over Discord, Slack, ntfy, Apprise (Gotify/Pushover/Telegram/…), custom webhooks, or email, with anti-flap debounce. They say why: exit code, out of memory or a failing health check.
+  Full disks and TLS certificates are watched too (expiring, renewed, no longer trusted). Snooze one app while you work on it, pause everything for an hour, or set weekly maintenance windows.
 - **Public status page** (opt-in): a page at `/status` for the people who use your apps, showing only what you pick, under names you choose, with 30 days of uptime bars. [Status page](docs/status-page.md).
 - **Ask an AI assistant**: a built-in, read-only [MCP server](docs/mcp.md) lets Claude and other assistants answer "what serves app.example.com?" or "what needs updating?" from live data.
 
@@ -68,7 +68,7 @@ all live and builds the page for you. **Zero tiles to configure.**
 - **A page per container** — live logs, a **web terminal**, an **env editor** (secrets stay write-only), and one-click **image updates**.
 - **Lifecycle controls** — start / stop / restart / recreate / delete (off by default).
 - **Compose stacks** — edit the YAML in the browser (validated before it lands) and deploy / down / restart / pull with output streamed live.
-- **Updates in one place** — every outdated image grouped by stack, with opt-in scheduled auto-updates.
+- **Safe updates in one place**: every outdated image grouped by stack. If an app doesn't work after its update, the previous version is put back. Opt-in auto-updates wait a few days before installing a new image.
 
 ### 🌐 Domains, proxy & apps
 - **Exposure report**: how every app can be reached, by domain and by port. It flags an app that is
@@ -91,7 +91,7 @@ and checks how every app can actually be reached. Management is there too, off u
 
 | | **homeport** | Arcane | Dockhand | Komodo | Portainer CE | Dozzle |
 |---|---|---|---|---|---|---|
-| Domain for each container | **Read from the proxy's own config**: NPM, Caddyfile, nginx, Traefik (labels, file or API), caddy-docker-proxy and Pangolin labels | No | Traefik, Pangolin and caddy-docker-proxy labels | Typed in by hand | No | A label you add |
+| Domain for each container | **Read from the proxy's own config**: NPM, Caddyfile, nginx, Traefik (labels, file or API), caddy-docker-proxy and Pangolin labels, Cloudflare Tunnels | No | Traefik, Pangolin and caddy-docker-proxy labels | Typed in by hand | No | A label you add |
 | Create and edit proxy routes | ✅ NPM, Caddy, Traefik file | No | No | No | Kubernetes Ingress only | No |
 | Exposure report (what skips the proxy, plain HTTP, open ports) | ✅ | No | Compose check warns about open database ports | No | No | No |
 | Read-only until you opt in | ✅ tiered | No | No | No | No | ✅ actions off by default |
@@ -262,6 +262,8 @@ All via environment variables (set on the container at runtime):
 | `HOMEPORT_HISTORY` | `true` | Persist CPU/RAM history so graphs survive refresh/restart (stored under the data dir). |
 | `HOMEPORT_ALERTS` | `false` | Enable per-service down/unhealthy/recovered notifications (configure channels in settings). |
 | `HOMEPORT_TRAEFIK_API_URL` | _(none)_ | Read domains from Traefik's API (`http://traefik:8080`, keep it internal). `_USER` / `_PASSWORD` for basic auth. See [domain sources](docs/domain-sources.md). |
+| `HOMEPORT_CLOUDFLARED_CONFIG` | _(none)_ | Path to cloudflared's `config.yml`: adds the domains of a Cloudflare Tunnel. See [domain sources](docs/domain-sources.md#cloudflare-tunnel). |
+| `HOMEPORT_CLOUDFLARE_ACCOUNT_ID` | _(none)_ | The same for a tunnel set up in the Cloudflare dashboard. With `HOMEPORT_CLOUDFLARE_TUNNEL_ID` and `HOMEPORT_CLOUDFLARE_API_TOKEN` (read-only is enough). |
 | `HOMEPORT_ALLOW_GIT_WEBHOOKS` | `false` | `true` lets git stacks deploy on push through a per-stack, secret-checked webhook. Needs stacks on. See [deploy on push](docs/git-webhooks.md). |
 | `HOMEPORT_STATUS_PAGE` | `false` | `true` publishes the status page at `/status` (what it shows is picked in the settings page). See [status page](docs/status-page.md). |
 | `HOMEPORT_PUBLIC_URL` | _(none)_ | The address you open homeport at, e.g. `https://hub.example.com`. Single sign-on builds its redirect URI from it. |
@@ -299,6 +301,7 @@ homeport reads your reverse proxy to map domains automatically:
 | **Traefik (API)** | Reads every router Traefik runs, from all its providers at once | `HOMEPORT_TRAEFIK_API_URL=http://traefik:8080` |
 | **caddy-docker-proxy** | Reads `caddy` labels | nothing: automatic when its container runs |
 | **Pangolin** | Reads `pangolin.public-resources.*` blueprint labels | nothing: automatic when a Newt or Pangolin site container runs |
+| **Cloudflare Tunnel** | Reads cloudflared's config file, or the tunnel through Cloudflare's API; adds to the ones above | `HOMEPORT_CLOUDFLARED_CONFIG=/…/config.yml`, or an account ID, tunnel ID and API token |
 
 It **auto-detects** (NPM → Caddy → Nginx → Traefik-file → Traefik labels), or force one with
 `DOMAIN_PROVIDER=npm|nginx|traefik|traefik-file|caddy`.
@@ -427,13 +430,21 @@ the page.
   transitions to notify on and add **webhook channels** — Discord, Slack, ntfy, **Apprise**
   (point it at an [Apprise API](https://github.com/caronc/apprise-api) server to reach Gotify /
   Pushover / Telegram / Matrix / 100+ more), or a custom JSON body with
-  `{{name}} {{kind}} {{host}} {{from}} {{to}}` placeholders. A **Send test**
+  `{{name}} {{kind}} {{host}} {{from}} {{to}} {{why}} {{log}}` placeholders. A **Send test**
   button verifies each channel. Alert state + a recent-events log persist under
   `${HOMEPORT_DATA_DIR}/alerts/` so a homeport restart doesn't re-page every down service.
   Exclude a container with the `hub.noalert=true` label. Enable with `HOMEPORT_ALERTS=true`
   (or the settings toggle). An **email (SMTP) channel** can be configured alongside webhooks
   (implicit TLS or STARTTLS, optional auth — settings-only, no env needed), and an optional
   toggle also notifies when the daily update check finds a **newer image** (once per digest).
+- **Alerts say why**: the exit code, "out of memory", or how often the health check failed in
+  a row. Optionally (off by default) they include the last 10 log lines and the failing health
+  check's output. Those leave for your alert channels, so known secrets are masked and the
+  text can't ping anyone, but logs can still hold personal data.
+- **Disk alerts** (on by default when alerts are on): a message when the machine homeport runs
+  on has a disk 90% full (adjustable), and when there is space again. It watches the main disk,
+  and the one with homeport's data if that is another; other hosts' disks can't be read through
+  Docker. The Storage page shows how full they are.
 - **Domain alerts** (on by default when alerts are on): a running container's domain that
   answers 5xx or nothing for the debounce count notifies, with "answers again" when it
   recovers. Checked the same way as the status dots, through the reverse proxy when the
@@ -466,6 +477,13 @@ count) groups them by compose project:
   (watchtower-style, config preserved, with rollback). The page follows the container to
   its new id afterwards. Settings that only came from the old image (its `ENV`, `CMD`,
   labels) are not carried over, so the new image's own defaults apply.
+- **After an update homeport checks that the app works**: its health check passes or, without
+  one, it stays up for 30 seconds. If it stops, keeps restarting or turns unhealthy, the
+  previous version is put back, and the failed version's last log lines are shown. In a stack,
+  every service the update changed goes back, so they keep matching versions. An app that is
+  only slow to start is left running: it may be migrating its database. A rollback **can't undo
+  changes the new version already made to its data**, so keep backups. Not covered: updates
+  from git, a version switch in a stack, and containers that weren't working before.
 - **What kind of update it is**, in plain words: a pinned release like `1.32.0` that was
   rebuilt (usually base-image security fixes, low risk), a newer release on a line tag like
   `5-alpine`, or `latest`, which can be anything including a new major version.
@@ -490,8 +508,19 @@ count) groups them by compose project:
   a `hub.autoupdate=true` label. Managed stacks pull & up, the rest recreate; homeport
   itself is always skipped (it has its own **self-update**: the sidebar button, or Settings → Backup & about). Every
   applied or failed update is reported through your alert channels.
+  - **New images wait 3 days first** (0 to 30, adjustable), so a bad or hacked release can be
+    noticed and withdrawn. The wait counts from when homeport first sees an image; one that
+    keeps changing is installed after four times as long. A stack waits for all its new images.
+    Updates you start yourself never wait.
+  - **A rolled-back image is skipped** until a newer one is out. The Updates page says so, and
+    shows until when an image waits.
   The hour is the container's local time — set `TZ` on the homeport container if that
   should mean *your* local time.
+
+- **Disk cleanup** (off by default, Settings → Updates): once a day, remove images without a
+  name and/or build cache that nothing has used for 7 days, so you have a week to go back to a
+  previous version. It never removes volumes, containers or images that have a name, and never
+  runs during an update. Needs stacks on.
 
 ## Security
 

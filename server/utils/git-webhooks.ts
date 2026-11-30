@@ -3,10 +3,10 @@ import { join } from 'node:path'
 import { getConfig } from './config'
 import { getHosts } from './hosts'
 import { startOp, getOp } from './ops'
-import { runCompose, selfProject } from './stacks'
+import { assertStackFree, runCompose, selfProject, stackKey, stackLock } from './stacks'
 import { isGitStack, updateGitStack, checkBehind, stackHeadCommit } from './git-stacks'
 import { dispatch } from './alerts'
-import { createContainerLock, ContainerBusyError } from './container-lock-core'
+import { ContainerBusyError } from './container-lock-core'
 import { guard } from './guard'
 import { log, warnOnce } from './log'
 import { demoGitWebhookSeed, demoIsGitStack } from './demo'
@@ -218,10 +218,6 @@ export async function isSelfStack(name: string): Promise<boolean> {
 
 export type UpdateTrigger = 'manual' | 'push' | 'auto-sync'
 
-// One update from git per stack at a time, whatever started it. Two at once
-// race on `git reset` and `compose up --build` in the same folder.
-const updateLock = createContainerLock()
-const lockKey = (name: string) => `git::${name}`
 const TITLE: Record<UpdateTrigger, (n: string) => string> = {
   manual: (n) => `update ${n}`,
   push: (n) => `on push: update ${n}`,
@@ -245,15 +241,14 @@ export interface UpdateOutcome {
  * running, so a click gets a clear 409 instead of a second op.
  */
 export function startGitUpdate(name: string, trigger: UpdateTrigger): { opId: string; done: Promise<UpdateOutcome> } {
-  const key = lockKey(name)
-  if (updateLock.isBusy(key)) throw new ContainerBusyError(key, updateLock.holder(key) || 'another update')
+  assertStackFree(name)
   // an update run by hand is the user saying "try again": clear the auto-sync hold
   if (trigger === 'manual' && rec(name)?.failedCommit) patch(name, (r) => delete r.failedCommit)
 
   let resolve!: (o: UpdateOutcome) => void
   const done = new Promise<UpdateOutcome>((r) => (resolve = r))
   const opId = startOp(TITLE[trigger](name), (emit) =>
-    updateLock.run([key], HOLDER[trigger], async () => {
+    stackLock.run([stackKey(name)], HOLDER[trigger], async () => {
       if (!(await updateGitStack(name, emit))) return false
       emit(`$ docker compose -p ${name} up -d --build --remove-orphans`)
       const { code } = await runCompose(name, ['up', '-d', '--build', '--remove-orphans'], emit)
@@ -307,8 +302,10 @@ function settleDelivery(name: string, runStart: number, fn: (d: DeliveryRecord) 
 export const PUSH_DEBOUNCE_MS = 5_000
 const pushRuns = createCoalescer({
   delayMs: PUSH_DEBOUNCE_MS,
+  // half an hour: an image update can hold the stack through two ten-minute health waits
+  maxRetries: 360,
   run: async (name) => {
-    if (updateLock.isBusy(lockKey(name))) return 'busy'
+    if (stackLock.isBusy(stackKey(name))) return 'busy'
     if (!isGitStack(name)) return 'done'
     if (await isSelfStack(name)) return 'done' // checked when the push arrived too; this is the backstop
     // the pushed commit, for the auto-sync hold: when the fetch itself failed, HEAD is still the old one
@@ -368,7 +365,7 @@ export const maybeAutoSync = guard(async () => {
       continue
     }
     // an update is already on its way (a push, a click): this round has nothing to add
-    if (updateLock.isBusy(lockKey(name)) || pushRuns.phase(name) !== 'idle') continue
+    if (stackLock.isBusy(stackKey(name)) || pushRuns.phase(name) !== 'idle') continue
 
     const { behind, remoteCommit } = await checkBehind(name, true)
     const action = autoSyncAction(behind, remoteCommit, r.failedCommit)

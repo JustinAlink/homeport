@@ -4,7 +4,7 @@ import type { Bump } from '~/utils/updateText'
 // Moves a container to a newer tag of its image (10.9.6 → 10.10.3). A managed
 // stack's service is changed in its compose file and the stack brought up, which
 // pulls the new tag and recreates just that service; a standalone container is
-// pulled and recreated in place, with rollback if it won't start. Containers of a
+// pulled and recreated in place, with rollback if it doesn't work. Containers of a
 // compose project homeport can't see have nowhere safe to record the change, so
 // they get no switch (the next `compose up` there would undo it).
 export type SwitchMode = 'stack' | 'container'
@@ -56,7 +56,7 @@ export function useVersionSwitch() {
       message:
         m === 'stack'
           ? `homeport writes ${tag} into the “${s.project}” compose file and starts the stack, which pulls ${tag} and recreates ${s.displayName}. Other services are left alone.`
-          : `homeport pulls ${tag} and recreates ${s.displayName} with the same settings. If the new version won't start, the current one is put back.`,
+          : `homeport pulls ${tag} and recreates ${s.displayName} with the same settings. If the new version doesn't work, the current one is put back.`,
       detail: bump === 'major' ? MAJOR_NOTE : undefined,
       confirmLabel: `Switch to ${tag}`,
     })
@@ -72,13 +72,11 @@ export function useVersionSwitch() {
         await updates.refresh()
         return { ok }
       }
-      const r = await $fetch<{ newId?: string }>('/api/updates/switch', {
-        method: 'POST',
-        body: { id: s.id, tag, ...(digest ? { digest } : {}), name: s.name, image: s.image },
-      })
-      toast.success(`${s.displayName} now runs ${tag}`)
+      const r = await runContainerUpdate('/api/updates/switch', { id: s.id, tag, ...(digest ? { digest } : {}), name: s.name, image: s.image })
+      if (r.state === 'ok') toast.success(`${s.displayName} now runs ${tag}`)
+      else toast.error(`${s.displayName}: ${r.error}`)
       await Promise.all([services.refresh(), updates.refresh()])
-      return { ok: true, newId: r?.newId }
+      return { ok: r.state === 'ok', newId: r.newId }
     } catch (e: any) {
       toast.error(errMsg(e, `Could not switch ${s.displayName} to ${tag}`))
       return { ok: false }

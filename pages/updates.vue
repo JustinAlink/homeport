@@ -77,6 +77,9 @@
             </div>
           </div>
 
+          <p v-if="g.managed && autoNote(g.services, `stack:${g.project}`)" class="border-b border-white/[0.06] px-4 py-2 text-xs text-slate-400 sm:px-5">
+            {{ autoNote(g.services, `stack:${g.project}`) }}
+          </p>
           <div class="row-list">
             <div v-for="s in g.services" :key="s.id" class="flex items-center gap-3 px-4 py-2.5 sm:px-5">
               <ServiceIcon :name="s.displayName" :icon="s.icon" :size="28" :remote="svcData?.remoteIcons ?? true" />
@@ -88,12 +91,14 @@
                   :class="kindOf(s).tone === 'caution' ? 'text-amber-300' : kindOf(s).tone === 'low' ? 'text-ok' : 'text-slate-400'"
                   :title="kindOf(s).detail"
                 >{{ kindOf(s).title }}</span>
+                <span
+                  v-if="rowNote[rowKey(s)]"
+                  role="status"
+                  class="mt-0.5 block break-words text-[11.5px]"
+                  :class="RESULT_TONE[rowNote[rowKey(s)].tone]"
+                >{{ rowNote[rowKey(s)].text }}</span>
+                <span v-else-if="!g.managed && autoNote([s], s.name)" class="mt-0.5 block text-[11.5px] text-slate-400">{{ autoNote([s], s.name) }}</span>
               </NuxtLink>
-              <span
-                v-if="rowNote[s.id]"
-                class="shrink-0 text-xs"
-                :class="rowNote[s.id].startsWith('failed') ? 'text-red-400' : rowNote[s.id] === 'updated' ? 'text-ok' : 'text-slate-400'"
-              >{{ rowNote[s.id] }}</span>
               <a
                 v-if="updates.changelogUrlFor(s)"
                 :href="updates.changelogUrlFor(s)"
@@ -211,9 +216,19 @@ async function loadStacks() {
   }
 }
 
-const updatable = computed(() =>
-  (svcData.value?.services ?? []).filter((s) => updates.entryFor(s)?.status === 'update'),
-)
+// a container's id changes when it is replaced, its name on its host doesn't
+const rowKey = (s: Service) => `${updates.hostKeyOf(s)}|${s.name}`
+interface RowNote { text: string; tone: OpState; service: Service }
+const rowNote = ref<Record<string, RowNote>>({})
+
+const updatable = computed(() => {
+  const pending = (svcData.value?.services ?? []).filter((s) => updates.entryFor(s)?.status === 'update')
+  const keys = new Set(pending.map(rowKey))
+  // Halfway through an update a container has no pending update any more, and a
+  // failed one may not either: its row stays, with what happened.
+  const held = Object.entries(rowNote.value).filter(([k, n]) => n.tone !== 'ok' && !keys.has(k)).map(([, n]) => n.service)
+  return [...pending, ...held]
+})
 
 interface Group { key: string; label: string; project: string | null; managed: boolean; services: Service[] }
 const groups = computed<Group[]>(() => {
@@ -265,7 +280,6 @@ const lastChecked = computed(() => {
 
 // --- actions (one group at a time) ---
 const busyGroup = ref('')
-const rowNote = ref<Record<string, string>>({})
 let es: EventSource | null = null
 
 // A stack's "Pull & up" result is kept per group until dismissed. A success
@@ -294,7 +308,7 @@ const shownGroups = computed<Group[]>(() => {
 })
 
 async function pullStack(g: Group, ask = true): Promise<OpState | null> {
-  if (ask && !(await confirm({ message: `Pull new images and redeploy stack “${g.project}”?`, confirmLabel: 'Pull & up' }))) return null
+  if (ask && !(await confirm({ message: `Pull new images and redeploy stack “${g.project}”? If a service stops working, the previous images are put back.`, confirmLabel: 'Pull & up' }))) return null
   busyGroup.value = g.key
   results.value[g.key] = { label: g.label, project: g.project, state: 'running', lines: [] }
   const res = results.value[g.key]
@@ -334,22 +348,19 @@ async function pullStack(g: Group, ask = true): Promise<OpState | null> {
 
 async function updateGroup(g: Group, ask = true): Promise<OpState | null> {
   const n = g.services.length
-  if (ask && !(await confirm({ message: `Update ${n} container${n > 1 ? 's' : ''}${g.project ? ` in “${g.project}”` : ''}? Each is pulled and recreated in place.`, confirmLabel: 'Update' }))) return null
+  if (ask && !(await confirm({ message: `Update ${n} container${n > 1 ? 's' : ''}${g.project ? ` in “${g.project}”` : ''}? Each is pulled and recreated in place; one that doesn't work goes back to its current version.`, confirmLabel: 'Update' }))) return null
   busyGroup.value = g.key
-  let failed = false
+  const states: OpState[] = []
   for (const s of g.services) {
-    rowNote.value[s.id] = 'updating…'
-    try {
-      await $fetch('/api/updates/apply', { method: 'POST', body: { id: s.id, image: s.image } })
-      rowNote.value[s.id] = 'updated'
-    } catch (e: any) {
-      failed = true
-      rowNote.value[s.id] = `failed: ${errMsg(e, 'update failed')}` // stays: the row keeps its update
-    }
+    const note = (text: string, tone: OpState) => (rowNote.value[rowKey(s)] = { text, tone, service: s })
+    note('Starting…', 'running')
+    const r = await runContainerUpdate('/api/updates/apply', { id: s.id, image: s.image }, (text) => note(text, 'running'))
+    states.push(r.state)
+    note(r.state === 'ok' ? 'Updated' : r.error, r.state)
   }
   busyGroup.value = ''
   await Promise.all([svcRefresh(), updates.refresh()])
-  return failed ? 'failed' : 'ok'
+  return states.find((s) => s === 'failed') ?? states.find((s) => s === 'unknown') ?? 'ok'
 }
 
 // --- update everything: every group in turn, one confirmation up front ---
@@ -363,7 +374,7 @@ async function updateEverything() {
   if (
     !(await confirm({
       title: `Update ${runnableCount.value} containers?`,
-      message: `Managed stacks are pulled and redeployed with compose${stacks ? ` (${stacks})` : ''}; other containers are pulled and recreated in place, one group at a time.`,
+      message: `Managed stacks are pulled and redeployed with compose${stacks ? ` (${stacks})` : ''}; other containers are pulled and recreated in place, one group at a time. Whatever stops working goes back to its current version.`,
       confirmLabel: 'Update everything',
     }))
   )
@@ -389,17 +400,36 @@ async function updateEverything() {
 const autoTargets = ref<string[]>([])
 const autoEnabled = ref(false)
 const autoLoaded = ref(false)
+const autoMinAge = ref(0)
 async function loadAuto() {
   try {
-    const r = await $fetch<{ settings: { autoUpdateTargets?: string[]; autoUpdateEnabled?: boolean } }>('/api/settings')
+    const r = await $fetch<{ settings: { autoUpdateTargets?: string[]; autoUpdateEnabled?: boolean; autoUpdateMinAgeDays?: number } }>('/api/settings')
     autoTargets.value = r.settings.autoUpdateTargets ?? []
     autoEnabled.value = !!r.settings.autoUpdateEnabled
+    autoMinAge.value = r.settings.autoUpdateMinAgeDays ?? 0
     autoLoaded.value = true
   } catch {
     // settings unreadable — just hide the toggles
   }
 }
 const isAuto = (name: string) => autoTargets.value.includes(name)
+/** Why auto-update leaves these alone for now. A managed stack is updated as a whole, so it counts as one. */
+function autoNote(services: Service[], key: string): string {
+  if (!autoEnabled.value || !services.some((s) => isAuto(s.name) || (s.project && isAuto(s.project)))) return ''
+  const pending = services.flatMap((s) => updates.entryFor(s) ?? [])
+  const held = updates.rolledBack.value[updates.hostKeyOf(services[0])]?.[key]
+  if (held && held === updateSignature(pending.map((e) => e.remoteDigest ?? ''))) {
+    return 'Auto-update skips this: it was rolled back. Waiting for a newer image.'
+  }
+  const project = services[0].project
+  const managed = key.startsWith('stack:')
+  if (managed && autoMinAge.value && (svcData.value?.services ?? []).some((s) => s.kind === 'container' && s.project === project && (updates.entryFor(s)?.status ?? 'error') === 'error')) {
+    return 'Auto-update waits: one of this stack’s images could not be checked'
+  }
+  const now = Date.now()
+  const at = Math.max(...pending.map((e) => readyAt(e, autoMinAge.value, now)))
+  return at > now ? `Auto-update waits until ${new Date(at).toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short' })}` : ''
+}
 async function toggleAuto(name: string) {
   const prev = autoTargets.value
   autoTargets.value = isAuto(name) ? prev.filter((t) => t !== name) : [...prev, name]

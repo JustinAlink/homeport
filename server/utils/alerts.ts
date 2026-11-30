@@ -20,8 +20,12 @@ import {
   offlineHosts,
   onHost,
 } from './alerts-core'
+import { alertReason } from './alert-why'
 import { pingAll } from './ping'
 import { proxyForDomains } from './ping-core'
+import { readDisks } from './disk'
+import { diskLow } from './disk-core'
+import { formatBytes } from '../../shared/utils/bytes.ts'
 import { getHosts } from './hosts'
 import { getNotifiers, type AlertEvent } from './notifiers'
 import { silenceFor } from './silences'
@@ -131,8 +135,10 @@ export async function dispatch(event: AlertEvent, record = true): Promise<{ name
   // (flushHeld). Down/recovered never get here while silenced: their state machine
   // starts over instead (shared/utils/silence.ts). The test button (record false)
   // always goes through: it is the user asking.
+  // app output goes to the channels only, never into the stored log
+  const { log: _output, ...stored } = event
   if (record && silenceFor(null)) {
-    const held = { ...event, held: true }
+    const held = { ...stored, held: true }
     const q = loadHeld()
     q.push(held)
     if (q.length > HELD_CAP) q.splice(0, q.length - HELD_CAP)
@@ -141,7 +147,7 @@ export async function dispatch(event: AlertEvent, record = true): Promise<{ name
   }
   if (record) {
     const log = loadLog()
-    log.push(event)
+    log.push(stored)
     if (log.length > LOG_CAP) log.splice(0, log.length - LOG_CAP)
   }
   const results = await sendToChannels(event)
@@ -262,6 +268,12 @@ export async function evaluateAlerts(snap: Snapshot): Promise<void> {
     if (emit && ev) events.push({ id: s.id, name: s.name, host: s.host, kind: emit, from: ev.from, to: ev.to, at: now })
   }
 
+  // why it happened: at once for every container, so a host going down with
+  // twenty apps doesn't hold its alerts back twenty times as long
+  await Promise.all(events.map(async (e) => {
+    if (e.kind === 'down' || e.kind === 'unhealthy') Object.assign(e, await alertReason(e.id, e.kind))
+  }))
+
   // A host homeport can't reach. With one host that means its socket proxy or
   // daemon is gone and homeport is blind, which used to page nobody: the host's
   // containers simply dropped out of the snapshot.
@@ -362,6 +374,48 @@ export async function evaluateDomainAlerts(snap: Snapshot): Promise<void> {
   const live = new Set(targets.map((t) => `domain:${t.url}`))
   for (const id of Object.keys(state)) if (id.startsWith('domain:') && !live.has(id)) delete state[id]
   stateCache = state
+  if (!events.length) return persist()
+  for (const e of events) {
+    const sent = await dispatch(e)
+    for (const r of sent.filter((x) => !x.ok)) logger.warn('alerts', `notifier "${r.name}" failed to deliver "${e.kind}" alert for ${e.name}`, r.error)
+  }
+}
+
+/**
+ * A disk of homeport's own machine running full, which takes down whatever
+ * writes to it. Same debounce, cooldown and recovery rules as the other alerts,
+ * state kept under `disk:<id>`.
+ */
+export async function evaluateDiskAlerts(snap: Snapshot): Promise<void> {
+  const cfg = getConfig()
+  if (!cfg.alertsEnabled || !cfg.alertDisk) return
+  const state = loadState()
+  const host = getHosts()[0]?.name
+  const silenced = !!silenceFor(null, snap.at)
+  const rule = {
+    debounceSamples: cfg.alertDebounceSamples,
+    cooldownSec: cfg.alertCooldownSec,
+    transitions: { down: true, unhealthy: false, recovered: cfg.alertTransitions.recovered },
+  }
+  const events: AlertEvent[] = []
+  for (const d of await readDisks()) {
+    const key = `disk:${d.id}`
+    if (silenced) {
+      state[key] = silencedState(state[key], emptyAlertState())
+      continue
+    }
+    const cur = state[key] ?? emptyAlertState()
+    const low = diskLow(d.percent, cfg.alertDiskPercent, cur.firing)
+    const event = { id: key, name: d.name, host, from: `${cfg.alertDiskPercent}%`, to: `${d.percent}% full, ${formatBytes(d.free)} free`, at: snap.at }
+    if (cur.heldOpen && !low) {
+      state[key] = emptyAlertState()
+      if (rule.transitions.recovered) events.push({ ...event, kind: 'disk-ok' })
+      continue
+    }
+    const { state: nextState, emit } = reduceAlertState(cur, low ? 'down' : null, rule, snap.at)
+    state[key] = cur.heldOpen && !emit ? { ...nextState, heldOpen: true } : nextState
+    if (emit) events.push({ ...event, kind: emit === 'recovered' ? 'disk-ok' : 'disk-low' })
+  }
   if (!events.length) return persist()
   for (const e of events) {
     const sent = await dispatch(e)

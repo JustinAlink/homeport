@@ -1,6 +1,6 @@
 import { getConfig } from '../../../utils/config'
 import { startOp } from '../../../utils/ops'
-import { runStackOp, selfProject } from '../../../utils/stacks'
+import { assertStackFree, runStackOp, selfProject } from '../../../utils/stacks'
 import { safeStackName, type StackOp } from '../../../utils/stacks-core'
 import { isGitStack } from '../../../utils/git-stacks'
 import { startGitUpdate } from '../../../utils/git-webhooks'
@@ -37,16 +37,15 @@ export default defineEventHandler(async (event) => {
     })
   }
 
-  if (op === 'update') {
-    if (!isGitStack(name)) {
-      throw createError({ statusCode: 400, statusMessage: 'update is only available for git-backed stacks' })
-    }
-    try {
-      return { opId: startGitUpdate(name, 'manual').opId }
-    } catch (e: any) {
-      if (e instanceof ContainerBusyError) throw createError({ statusCode: 409, statusMessage: e.message })
-      throw e
-    }
+  if (op === 'update' && !isGitStack(name)) {
+    throw createError({ statusCode: 400, statusMessage: 'update is only available for git-backed stacks' })
+  }
+  try {
+    if (op === 'update') return { opId: startGitUpdate(name, 'manual').opId }
+    assertStackFree(name)
+  } catch (e: any) {
+    if (e instanceof ContainerBusyError) throw createError({ statusCode: 409, statusMessage: e.message })
+    throw e
   }
 
   const opId = startOp(`${op} ${name}`, (emit) => runStackOp(name, op as StackOp, emit))

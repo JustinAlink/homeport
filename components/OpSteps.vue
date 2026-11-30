@@ -9,7 +9,7 @@
         ><Icon :name="s.ok ? 'check' : 'x'" class="h-2.5 w-2.5" :weight="2.6" /></span>
         <span class="min-w-0">
           <span class="text-slate-200">{{ s.step }}</span>
-          <span v-if="s.detail" class="block break-words font-mono text-[11.5px] text-slate-500">{{ s.detail }}</span>
+          <span v-if="s.detail" class="block whitespace-pre-wrap break-words font-mono text-[11.5px] text-slate-400">{{ s.detail }}</span>
         </span>
       </li>
     </ol>

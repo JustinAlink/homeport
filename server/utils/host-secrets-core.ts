@@ -57,6 +57,12 @@ export function keptPassword(typed: string | undefined, stored: string | undefin
   return o && o === originOf(storedUrl) ? stored : ''
 }
 
+/** The same for a token tied to an account: blank keeps the stored one only for the same account. */
+export function keptToken(typed: string, stored: string | undefined, account: string | undefined, storedAccount: string | undefined): string {
+  if (typed) return typed
+  return stored && account && account === storedAccount ? stored : ''
+}
+
 /**
  * Reunite saved hosts with their stored passwords. A host is the same host when its
  * id matches, or (no id) its name: never by position, or deleting one row would

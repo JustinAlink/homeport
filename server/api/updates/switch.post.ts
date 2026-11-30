@@ -1,10 +1,11 @@
 import { getConfig } from '../../utils/config'
-import { getHosts } from '../../utils/hosts'
 import { switchVersion } from '../../utils/updates'
-import { demoApplyUpdate, demoSwitchTag } from '../../utils/demo'
+import { runUpdate, updateTarget } from '../../utils/update-request'
+import { demoRunUpdate, demoSwitchTag } from '../../utils/demo'
 
 // Move a standalone container to another tag of its image (10.9.6 → 10.10.3):
-// pull the tag, recreate with the same settings, roll back if it won't start.
+// pull the tag, recreate with the same settings, roll back if it doesn't work.
+// `background: true` answers with an operation to follow.
 // Containers in a managed stack change version in their compose file instead
 // (service-settings), so the stack stays the source of truth.
 // Gated behind HOMEPORT_ALLOW_UPDATES, like applying an update.
@@ -14,7 +15,7 @@ export default defineEventHandler(async (event) => {
     throw createError({ statusCode: 403, statusMessage: 'Applying updates is disabled (HOMEPORT_ALLOW_UPDATES=true to enable).' })
   }
 
-  const body = await readBody<{ id?: string; tag?: string; digest?: string; name?: string; image?: string }>(event)
+  const body = await readBody<{ id?: string; tag?: string; digest?: string; name?: string; image?: string; background?: boolean }>(event)
   const id = body?.id
   const tag = String(body?.tag || '').trim()
   const digest = body?.digest ? String(body.digest).trim() : undefined
@@ -22,26 +23,15 @@ export default defineEventHandler(async (event) => {
     throw createError({ statusCode: 400, statusMessage: 'Expected { id, tag, digest? }' })
   }
 
+  const background = body.background === true
   if (cfg.demo) {
-    await new Promise((r) => setTimeout(r, 1500))
-    if (body.name) demoSwitchTag(body.name, tag, digest)
-    return { ok: true, steps: demoApplyUpdate(body?.image || '') }
+    return runUpdate(`switch container ${String(body.name || 'demo').slice(0, 100)} to ${tag}`, async (emit) => {
+      const result = await demoRunUpdate(body.image || '', emit)
+      if (body.name) demoSwitchTag(body.name, tag, digest)
+      return result
+    }, background)
   }
 
-  const sep = id.indexOf('::')
-  const hostId = sep >= 0 ? id.slice(0, sep) : 'default'
-  const containerId = sep >= 0 ? id.slice(sep + 2) : id
-  const host = getHosts().find((h) => h.id === hostId)
-  if (!host) throw createError({ statusCode: 404, statusMessage: 'Unknown host' })
-
-  try {
-    const { steps, newId } = await switchVersion(host, containerId, tag, digest)
-    return { ok: true, steps, newId }
-  } catch (err: any) {
-    throw createError({
-      statusCode: err?.statusCode === 409 ? 409 : 502,
-      statusMessage: err?.message || 'version switch failed',
-      data: { steps: err?.steps },
-    })
-  }
+  const { host, containerId, name } = await updateTarget(id)
+  return runUpdate(`switch container ${name} to ${tag}`, (emit) => switchVersion(host, containerId, tag, digest, emit), background)
 })

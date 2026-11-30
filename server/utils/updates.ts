@@ -1,8 +1,6 @@
-import { readFileSync, writeFileSync, mkdirSync, existsSync, accessSync, constants } from 'node:fs'
-import { join, dirname } from 'node:path'
 import { getConfig } from './config'
 import { getHosts, type HostConfig } from './hosts'
-import { getDockerFor, listContainersFor, oneShot } from './docker'
+import { beingReplaced, getDockerFor, listContainersFor, oneShot } from './docker'
 import { parseImageRef, digestMatches, pickDueChecks, isBareImageId, authForImage, hasExplicitTag, pinnedDigest, pullInterruptedByPrune, PRUNE_INTERRUPTED_HINT, type UpdateEntry } from './registry-core'
 import { buildCreatePayload, type ApplyStep } from './recreate-core'
 import { listStackDirs } from './stacks'
@@ -13,6 +11,10 @@ import { findNewer, tagKindOf, withTag } from './versions-core'
 import { listTags, tagDigest } from './versions'
 import { log } from './log'
 import { findSelfId } from './self-update'
+import { seenTimes } from './auto-update-core'
+import { keyOf, load, markUpdated, persist } from './update-cache'
+import { workedBefore } from './update-guard-core'
+import { duringUpdate, imageIdOf, lastLogLines, pointBack, updateRunning, waitUntilFine } from './update-guard'
 
 // Image update detection + apply.
 // Detection is DAEMON-side: GET /distribution/{image}/json (dockerode
@@ -27,50 +29,6 @@ import { findSelfId } from './self-update'
 
 const BATCH_PER_SWEEP = 10
 const containerLock = createContainerLock()
-
-const file = () => join(process.env.HOMEPORT_DATA_DIR || '/data', 'updates.json')
-
-let cache: Record<string, UpdateEntry> | null = null
-let writable: boolean | null = null
-
-function canWrite(): boolean {
-  if (writable !== null) return writable
-  try {
-    let p = dirname(file())
-    while (!existsSync(p)) {
-      const parent = dirname(p)
-      if (parent === p) return (writable = false)
-      p = parent
-    }
-    accessSync(p, constants.W_OK)
-    writable = true
-  } catch {
-    writable = false
-  }
-  return writable
-}
-
-function load(): Record<string, UpdateEntry> {
-  if (cache) return cache
-  try {
-    cache = JSON.parse(readFileSync(file(), 'utf8'))
-  } catch {
-    cache = {}
-  }
-  return cache!
-}
-
-function persist() {
-  if (!canWrite()) return
-  try {
-    mkdirSync(dirname(file()), { recursive: true })
-    writeFileSync(file(), JSON.stringify(cache ?? {}))
-  } catch {
-    // best-effort
-  }
-}
-
-const keyOf = (hostId: string, image: string) => `${hostId}|${image}`
 
 /** Current update map (keyed `${hostId}|${image}`). */
 export function getUpdateMap(): Record<string, UpdateEntry> {
@@ -159,6 +117,17 @@ async function checkDigest(host: HostConfig, image: string, now: number, named?:
   }
 }
 
+/** The digest the registry has for an image name right now, or null when it can't say. */
+export async function registryDigest(host: HostConfig, image: string): Promise<string | null> {
+  try {
+    const authconfig = authForImage(image, getConfig().registryCreds)
+    const dist: any = await (getDockerFor(host).getImage(image) as any).distribution({ ...oneShot(), authconfig })
+    return dist?.Descriptor?.digest || null
+  } catch {
+    return null
+  }
+}
+
 /**
  * Turn a raw daemon/proxy error into something actionable. The common one is a
  * 403 from docker-socket-proxy ("Request forbidden by administrative rules")
@@ -188,10 +157,14 @@ async function createdAsName(host: HostConfig, containers: { id: string; image: 
   }
 }
 
-/** One throttled sweep across all hosts (called from the collector tick + check-now). */
+/**
+ * One throttled sweep across all hosts (called from the collector tick + check-now).
+ * It stops while an update runs: that has moved the image name to the new version,
+ * so it would note "up to date" and, after a rollback, keep saying so for a day.
+ */
 export const runUpdateSweep = guard(async (force = false) => {
   const cfg = getConfig()
-  if (!cfg.updateCheckEnabled || cfg.demo) return
+  if (!cfg.updateCheckEnabled || cfg.demo || updateRunning()) return
   const now = Date.now()
   const intervalMs = cfg.updateCheckIntervalH * 3600 * 1000
   const map = load()
@@ -205,6 +178,7 @@ export const runUpdateSweep = guard(async (force = false) => {
       log.warn('update-sweep', `skipping host "${host.name}" — could not list containers`, e)
       continue
     }
+    if (updateRunning()) break
     const images = [...new Set(containers.map((c) => c.image))]
     const keys = images.map((i) => keyOf(host.id, i))
     const cacheView: Record<string, UpdateEntry | undefined> = {}
@@ -222,7 +196,9 @@ export const runUpdateSweep = guard(async (force = false) => {
     for (const image of due) {
       const key = keyOf(host.id, image)
       const entry = await checkImage(host, image, now, map[key], isBareImageId(image) ? await createdAsName(host, containers, image) : undefined)
+      if (updateRunning()) break // started during the check, which may have seen its new version
       entry.notifiedDigest = map[key]?.notifiedDigest // survives re-checks
+      Object.assign(entry, seenTimes(map[key], entry, now))
       map[key] = entry
       if (
         cfg.alertsEnabled &&
@@ -243,18 +219,19 @@ export const runUpdateSweep = guard(async (force = false) => {
     n.entry.notifiedDigest = n.entry.remoteDigest
   }
 
-  cache = map
   persist()
 })
 
-/** Apply an image update to a standalone container: pull → recreate → swap. */
-export async function applyUpdate(host: HostConfig, containerId: string): Promise<{ steps: ApplyStep[]; newId: string }> {
-  return swapContainer(host, containerId, { pull: true })
+type Emit = (line: string) => void
+
+/** Apply an image update to a standalone container: pull, recreate, check it works, or put the old one back. */
+export async function applyUpdate(host: HostConfig, containerId: string, emit?: Emit): Promise<{ steps: ApplyStep[]; newId: string }> {
+  return swapContainer(host, containerId, { pull: true, emit })
 }
 
 /** Move a standalone container to another tag of its image (10.9.6 → 10.10.3), same swap and rollback. */
-export async function switchVersion(host: HostConfig, containerId: string, tag: string, digest?: string): Promise<{ steps: ApplyStep[]; newId: string }> {
-  return swapContainer(host, containerId, { pull: true, tag, digest })
+export async function switchVersion(host: HostConfig, containerId: string, tag: string, digest?: string, emit?: Emit): Promise<{ steps: ApplyStep[]; newId: string }> {
+  return swapContainer(host, containerId, { pull: true, tag, digest, emit })
 }
 
 /** Recreate a container in place with a new environment (same image, no pull). */
@@ -267,11 +244,15 @@ export async function recreateContainer(host: HostConfig, containerId: string): 
   return swapContainer(host, containerId, { pull: false })
 }
 
-/** Shared stop → rename → create → start → remove machinery (rollback = rename back). */
+/**
+ * Shared stop → rename → create → start → remove machinery (rollback = rename back).
+ * An update (pull) also has to work before the old container goes; an environment
+ * change or a recreate keeps the same image, so it only has to start.
+ */
 async function swapContainer(
   host: HostConfig,
   containerId: string,
-  opts: { pull: boolean; env?: string[]; tag?: string; digest?: string },
+  opts: { pull: boolean; env?: string[]; tag?: string; digest?: string; emit?: Emit },
 ): Promise<{ steps: ApplyStep[]; newId: string }> {
   const docker = getDockerFor(host)
   const steps: ApplyStep[] = []
@@ -348,10 +329,13 @@ async function swapContainer(
   const label = opts.tag ? 'a version switch' : opts.pull ? 'an update' : opts.env ? 'an environment change' : 'a recreate'
   const keys = [...new Set([plan.name, backupName, currentName])].map((n) => `${host.id}::${n}`)
   let newId = ''
+  let hidden = false // only the swap that hid the old container shows it again, not a refused second one
   try {
-    await containerLock.run(keys, label, async () => {
+    await containerLock.run(keys, label, () => duringUpdate(async () => {
       // 1. pull the fresh image (updates only — env edits keep the current image)
+      const imageIdBefore = opts.pull ? await imageIdOf(docker, image) : null
       if (opts.pull) {
+        opts.emit?.('Pulling the new image…')
         try {
           const authconfig = authForImage(image, getConfig().registryCreds)
           await new Promise<void>((resolve, reject) => {
@@ -369,6 +353,9 @@ async function swapContainer(
       }
 
       // 2. stop + rename the old container out of the way
+      opts.emit?.('Replacing the container…')
+      beingReplaced.add(inspect.Id)
+      hidden = true
       try {
         if (wasRunning) await container.stop()
         await container.rename({ name: backupName })
@@ -377,8 +364,26 @@ async function swapContainer(
         step('stop + rename old', false, e?.message)
       }
 
-      // 3. create + start the replacement (rollback = rename back + restart)
+      // shortcut: if homeport itself is restarted during the check, the new version stays
+      // unchecked and the old container is left, stopped, under its backup name. Save the
+      // swap to disk and finish it at startup if that turns out to happen.
+
+      // While the new one proves itself, a Docker restart must not bring the old one
+      // back beside it: two copies of a database on the same files. Best-effort, the
+      // rollback puts the policy back.
+      const policy = inspect.HostConfig?.RestartPolicy
+      const checkNew = opts.pull && workedBefore(inspect.State ?? {})
+      if (checkNew && policy?.Name && policy.Name !== 'no') {
         try {
+          await container.update({ RestartPolicy: { Name: 'no' } })
+        } catch (e: any) {
+          log.warn('updates', `could not pause the restart policy of "${backupName}" during its update`, e)
+        }
+      }
+
+      // 3. create + start the replacement (rollback = rename back + restart)
+      let stage = 'create + start new'
+      try {
         const created = await docker.createContainer({ name: plan.name, ...plan.config } as any)
         newId = created.id
         for (const [net, epCfg] of Object.entries(plan.extraNetworks)) {
@@ -389,30 +394,59 @@ async function swapContainer(
           }
         }
         await created.start()
-        step('create + start new', true)
+        step(stage, true)
+        if (checkNew) {
+          stage = 'check it works'
+          opts.emit?.('Checking that it works…')
+          const result = await waitUntilFine(docker, created.id)
+          if (!result.ok) throw new Error(result.detail)
+          step(stage, true, result.detail)
+        }
       } catch (e: any) {
-        steps.push({ step: 'create + start new', ok: false, detail: e?.message })
+        steps.push({ step: stage, ok: false, detail: e?.message })
+        opts.emit?.('Putting the previous version back…')
         // rollback
         let rolledBack = false
         try {
-          // A replacement that was created but failed to start still holds the
-          // name, so renaming the old one back would 409 and leave the service
-          // down. Remove it first (it never ran, so nothing of value is lost).
-          if (newId) await docker.getContainer(newId).remove({ force: true })
+          // The replacement still holds the name, so renaming the old one back
+          // would 409 and leave the service down: remove it first. One that ran
+          // gets a normal stop, so it can close its files before the old version
+          // opens them.
+          if (newId) {
+            if (stage === 'check it works') {
+              const logs = await lastLogLines(docker, newId)
+              if (logs.length) steps.push({ step: 'last log lines of the new version', ok: false, detail: logs.join('\n') })
+              await docker.getContainer(newId).stop().catch(() => {})
+            }
+            await docker.getContainer(newId).remove({ force: true })
+          }
           await docker.getContainer(backupName).rename({ name: plan.name })
+          // before the start, so a crash right after it is restarted as usual
+          if (checkNew && policy?.Name) {
+            await docker.getContainer(plan.name).update({ RestartPolicy: policy }).catch((pe: any) => {
+              steps.push({ step: 'restore the restart policy', ok: false, detail: `set it to "${policy.Name}" again by hand: ${pe?.message || pe}` })
+            })
+          }
           if (wasRunning) await docker.getContainer(plan.name).start()
           steps.push({ step: 'rollback (rename back + start)', ok: true })
           rolledBack = true
+          if (imageIdBefore) {
+            await pointBack(docker, image, imageIdBefore).catch((te: any) => {
+              steps.push({ step: 'point the image name back', ok: false, detail: `${image} still means the new version: recreating this container would use it (${te?.message || te})` })
+            })
+          }
         } catch (re: any) {
           steps.push({ step: 'rollback', ok: false, detail: `MANUAL FIX NEEDED: old container is "${backupName}" — ${re?.message}` })
         }
         // Surface the un-restored state in the message itself — not just buried in steps —
         // so a toast/log makes clear the service is DOWN and renamed, not merely "failed".
-        throw fail(
+        const failure = fail(
           rolledBack
-            ? `update failed: ${e?.message} (rolled back — the previous version is running again)`
+            ? `update failed: ${e?.message} (rolled back: the previous version is ${wasRunning ? 'running again' : 'back'})`
             : `update failed and ROLLBACK FAILED: "${plan.name}" is down; its old container is "${backupName}" and must be restored manually`,
         )
+        failure.rolledBack = rolledBack
+        throw failure
       }
 
       // 4. success — remove the old container
@@ -426,24 +460,18 @@ async function swapContainer(
       // reflect an applied update in the cache right away (badges clear without
       // waiting for the next 24h sweep) — env-only recreates change no image
       if (opts.pull) {
-        const map = load()
-        const k = keyOf(host.id, image)
-        const entry = map[k]
-        if (entry?.remoteDigest) {
-          map[k] = { ...entry, status: 'current', localDigest: entry.remoteDigest, checkedAt: Date.now() }
-          persist()
-        } else if (opts.tag) {
+        if (!markUpdated(host.id, image) && opts.tag) {
           // a version switch lands on a tag that was never checked: check it now so the
           // container page isn't left saying "not checked yet" until the next sweep
           void checkImage(host, image, Date.now())
             .then((e) => {
-              load()[k] = e
+              load()[keyOf(host.id, image)] = e
               persist()
             })
             .catch(() => {})
         }
       }
-    })
+    }))
   } catch (e: any) {
     if (e instanceof ContainerBusyError) {
       const busy = fail(e.message)
@@ -451,6 +479,8 @@ async function swapContainer(
       throw busy
     }
     throw e
+  } finally {
+    if (hidden) beingReplaced.delete(inspect.Id)
   }
 
   return { steps, newId }

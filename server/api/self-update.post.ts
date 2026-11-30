@@ -1,5 +1,6 @@
 import { getConfig } from '../utils/config'
 import { launchSelfUpdate } from '../utils/self-update'
+import { updateRunning } from '../utils/update-guard'
 
 // Update homeport itself: launches the detached helper (compose pull + up -d
 // from outside this container). The response races homeport's own recreation —
@@ -12,6 +13,9 @@ export default defineEventHandler(async () => {
   }
   if (!cfg.allowUpdates) {
     throw createError({ statusCode: 403, statusMessage: 'Applying updates is disabled (HOMEPORT_ALLOW_UPDATES=true to enable).' })
+  }
+  if (updateRunning()) {
+    throw createError({ statusCode: 409, statusMessage: "Another update is still being checked, and restarting homeport now would skip its rollback. Try again when it's done." })
   }
   const res = await launchSelfUpdate()
   if (!res.ok) throw createError({ statusCode: 409, statusMessage: res.reason })

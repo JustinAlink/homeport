@@ -25,6 +25,7 @@ export interface AlertLike {
   from: string
   to: string
   at: number
+  why?: string
 }
 
 export interface UpdateLike {
@@ -373,7 +374,7 @@ const getService: McpTool<FleetSource> = {
       lines.push(...findingsText(e, true))
     }
     const mine = alerts.filter((a) => a.id === s.id || a.name === s.name).slice(0, 5)
-    if (mine.length) lines.push('recent alerts:', ...mine.map((a) => `  ${iso(a.at)} ${a.kind}: ${a.from} -> ${a.to}`))
+    if (mine.length) lines.push('recent alerts:', ...mine.map((a) => `  ${iso(a.at)} ${a.kind}: ${a.from} -> ${a.to}${a.why ? ` (${a.why})` : ''}`))
     return { text: lines.join('\n') }
   },
 }
@@ -559,7 +560,7 @@ const recentAlerts: McpTool<FleetSource> = {
       return { text: `No alert events recorded${q ? ` for "${q}"` : ''}.${hint}` }
     }
     const change = (a: AlertLike) => (a.from && a.to ? `, ${a.from} -> ${a.to}` : a.from || a.to ? `, ${a.from || a.to}` : '')
-    const lines = list.map((a) => `${iso(a.at)} (${ago(a.at, src.now)}) ${a.kind}: ${a.name}${a.host ? ` on ${a.host}` : ''}${change(a)}`)
+    const lines = list.map((a) => `${iso(a.at)} (${ago(a.at, src.now)}) ${a.kind}: ${a.name}${a.host ? ` on ${a.host}` : ''}${change(a)}${a.why ? ` (${a.why})` : ''}`)
     return { text: `${list.length} most recent alert events${q ? ` for "${q}"` : ''}, newest first:\n${lines.join('\n')}` }
   },
 }

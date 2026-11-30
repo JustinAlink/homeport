@@ -6,7 +6,7 @@ import type { WebhookChannel, WebhookPreset } from '../utils/notifiers/types'
 import { normalizeRegistry, mergeRegistryCredSecrets, type RegistryCred } from '../utils/registry-core'
 import { validWindow, type MaintenanceWindow } from '../../shared/utils/silence.ts'
 import { DOMAIN_PROVIDER_IDS } from '../utils/providers/sources-core'
-import { keptPassword, mergeHostSecrets } from '../utils/host-secrets-core'
+import { keptPassword, keptToken, mergeHostSecrets } from '../utils/host-secrets-core'
 import { normalizePublicUrl, parseGroupList } from '../utils/oidc-core'
 import { sanitizeStatusPageConfig } from '../../shared/utils/status-page.ts'
 
@@ -137,6 +137,21 @@ export default defineEventHandler(async (event) => {
       existing.traefikApiUrl,
     )
   }
+  const short = (v: unknown) => String(v ?? '').trim().slice(0, 500)
+  if (body.cloudflaredConfigPath !== undefined) patch.cloudflaredConfigPath = short(body.cloudflaredConfigPath)
+  if (body.cloudflareAccountId !== undefined) patch.cloudflareAccountId = short(body.cloudflareAccountId)
+  if (body.cloudflareTunnelId !== undefined) patch.cloudflareTunnelId = short(body.cloudflareTunnelId)
+  // Secret, masked on read: blank keeps the stored token while the account is the same
+  if (body.cloudflareApiToken !== undefined || body.cloudflareAccountId !== undefined) {
+    // an account set by the environment doesn't change, whatever the form sends
+    const fixed = process.env.HOMEPORT_CLOUDFLARE_ACCOUNT_ID || undefined
+    patch.cloudflareApiToken = keptToken(
+      short(body.cloudflareApiToken),
+      existing.cloudflareApiToken,
+      fixed ?? patch.cloudflareAccountId ?? existing.cloudflareAccountId,
+      fixed ?? existing.cloudflareAccountId,
+    )
+  }
   if (body.npmApiUrl !== undefined) {
     const v = body.npmApiUrl.trim()
     if (v && !/^https?:\/\//.test(v)) throw createError({ statusCode: 400, statusMessage: 'npmApiUrl must be http(s)://' })
@@ -203,6 +218,15 @@ export default defineEventHandler(async (event) => {
   if (body.alertUpdates !== undefined) patch.alertUpdates = !!body.alertUpdates
   if (body.alertDomains !== undefined) patch.alertDomains = !!body.alertDomains
   if (body.alertCerts !== undefined) patch.alertCerts = !!body.alertCerts
+  if (body.alertLogs !== undefined) patch.alertLogs = !!body.alertLogs
+  if (body.alertDisk !== undefined) patch.alertDisk = !!body.alertDisk
+  if (body.alertDiskPercent !== undefined) {
+    const p = typeof body.alertDiskPercent === 'number' ? Math.floor(body.alertDiskPercent) : NaN
+    if (!(p >= 50 && p <= 99)) throw createError({ statusCode: 400, statusMessage: 'The disk alert must be between 50 and 99 percent' })
+    patch.alertDiskPercent = p
+  }
+  if (body.cleanupImages !== undefined) patch.cleanupImages = !!body.cleanupImages
+  if (body.cleanupBuildCache !== undefined) patch.cleanupBuildCache = !!body.cleanupBuildCache
   for (const k of ['smtpHost', 'smtpUser', 'smtpFrom', 'smtpTo'] as const) {
     if (body[k] !== undefined) patch[k] = String(body[k] ?? '').trim()
   }
@@ -252,6 +276,12 @@ export default defineEventHandler(async (event) => {
     const h = Math.floor(Number(body.autoUpdateHour))
     if (!Number.isFinite(h) || h < 0 || h > 23) throw createError({ statusCode: 400, statusMessage: 'autoUpdateHour must be 0-23' })
     patch.autoUpdateHour = h
+  }
+  if (body.autoUpdateMinAgeDays !== undefined) {
+    // numbers only: an emptied field must not read as 0, which turns the wait off
+    const d = typeof body.autoUpdateMinAgeDays === 'number' ? Math.floor(body.autoUpdateMinAgeDays) : NaN
+    if (!(d >= 0 && d <= 30)) throw createError({ statusCode: 400, statusMessage: 'The wait before installing a new image must be 0 to 30 days' })
+    patch.autoUpdateMinAgeDays = d
   }
   if (body.autoUpdateTargets !== undefined) {
     if (!Array.isArray(body.autoUpdateTargets)) throw createError({ statusCode: 400, statusMessage: 'autoUpdateTargets must be a list' })

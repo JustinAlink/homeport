@@ -239,7 +239,43 @@
               already adds these when a Newt or pangolin site container runs here.</span>
           </p>
         </div>
-        <TestButton label="Test provider" :run="testProvider" />
+        <div class="space-y-3 border-t border-white/[0.06] pt-4">
+          <h3 class="text-[13.5px] font-semibold text-slate-100">Cloudflare Tunnel</h3>
+          <p class="text-xs text-slate-500">
+            Adds the domains of a Cloudflare Tunnel on this machine to the ones above; a domain both know keeps its
+            app from the source above. Read-only. Give homeport the tunnel's config file, or, for a tunnel set up in the Cloudflare
+            dashboard, the three values below it.
+          </p>
+          <Field
+            v-slot="{ id }"
+            label="cloudflared config file"
+            optional
+            :class="locked.cloudflaredConfigPath ? 'is-locked' : ''"
+            :hint="locked.cloudflaredConfigPath ? 'Set by HOMEPORT_CLOUDFLARED_CONFIG.' : 'The path inside the homeport container. Mount the file read-only, and only that file: the credentials of the tunnel usually sit next to it.'"
+          >
+            <input :id="id" v-model="form.cloudflaredConfigPath" class="input font-mono pointer-coarse:h-11" placeholder="/cloudflared/config.yml" spellcheck="false" />
+          </Field>
+          <p v-if="form.cloudflaredConfigPath" class="text-xs text-slate-400">The config file is used; the values below are not.</p>
+          <div class="grid gap-3 sm:grid-cols-2">
+            <Field v-slot="{ id }" label="Account ID" optional :class="locked.cloudflareAccountId ? 'is-locked' : ''" :hint="locked.cloudflareAccountId ? 'Set by HOMEPORT_CLOUDFLARE_ACCOUNT_ID.' : undefined">
+              <input :id="id" v-model="form.cloudflareAccountId" class="input font-mono pointer-coarse:h-11" autocomplete="off" spellcheck="false" />
+            </Field>
+            <Field v-slot="{ id }" label="Tunnel ID" optional :class="locked.cloudflareTunnelId ? 'is-locked' : ''" :hint="locked.cloudflareTunnelId ? 'Set by HOMEPORT_CLOUDFLARE_TUNNEL_ID.' : undefined">
+              <input :id="id" v-model="form.cloudflareTunnelId" class="input font-mono pointer-coarse:h-11" autocomplete="off" spellcheck="false" />
+            </Field>
+            <Field
+              v-slot="{ id }"
+              label="API token"
+              optional
+              class="sm:col-span-2"
+              :class="locked.cloudflareApiToken ? 'is-locked' : ''"
+              :hint="locked.cloudflareApiToken ? 'Set by HOMEPORT_CLOUDFLARE_API_TOKEN.' : cloudflareApiTokenSet ? 'A token is stored; leave empty to keep it. Changing the account ID clears it.' : 'Create one in Cloudflare with only the account permission “Cloudflare Tunnel: Read”. Not the tunnel token cloudflared runs with: that one can run the tunnel.'"
+            >
+              <input :id="id" v-model="form.cloudflareApiToken" type="password" class="input pointer-coarse:h-11" :placeholder="cloudflareApiTokenSet || locked.cloudflareApiToken ? '••••••' : ''" autocomplete="new-password" />
+            </Field>
+          </div>
+        </div>
+        <TestButton label="Test domain sources" :run="testProvider" />
       </section>
 
       <!-- Proxy management (write side) -->
@@ -512,6 +548,28 @@
             </span>
           </label>
 
+          <div class="space-y-2">
+            <label class="check">
+              <input v-model="form.alertDisk" type="checkbox" />
+              <span>
+                Notify when a disk is almost full
+                <span class="block text-[11px] text-slate-500">the machine homeport runs on: its main disk, and the disk with homeport's data if that is another one. Other hosts' disks can't be read through Docker</span>
+              </span>
+            </label>
+            <label v-if="form.alertDisk" class="field-label ml-6 block">
+              Alert when this full (%)
+              <input v-model.number="form.alertDiskPercent" type="number" min="50" max="99" step="1" inputmode="numeric" class="input mt-1 max-w-[10rem] pointer-coarse:h-11" />
+            </label>
+          </div>
+
+          <label class="check">
+            <input v-model="form.alertLogs" type="checkbox" :disabled="!form.logsEnabled" />
+            <span>
+              Include the last log lines in down and unhealthy alerts
+              <span class="block text-[11px] text-slate-500">up to 10 lines, plus the output of a failing health check, are sent to every channel. Passwords and tokens are masked where homeport recognises them, but logs can still hold personal data. Needs the log viewer. Alerts already give the exit code, or say the container ran out of memory, without this</span>
+            </span>
+          </label>
+
           <div class="grid grid-cols-2 gap-3">
             <label class="field-label">
               Debounce (samples)
@@ -568,7 +626,7 @@
                 v-model="ch.template"
                 class="textarea font-mono text-xs"
                 rows="2"
-                placeholder='{"text":"{{text}}"}  — placeholders: {{name}} {{kind}} {{host}} {{from}} {{to}}'
+                placeholder='{"text":"{{text}}"}  (placeholders: {{name}} {{kind}} {{host}} {{from}} {{to}} {{why}} {{log}})'
               />
             </div>
             <div class="flex items-center gap-3">
@@ -641,6 +699,11 @@
           place. homeport itself is always skipped (use Settings → About → Update). Needs
           <em>Check for image updates</em> and <em>Apply image updates</em> enabled above. Results go to your alert channels.
         </p>
+        <p class="text-xs text-slate-500">
+          After an update homeport checks that the app works. If it keeps crashing or its health check fails, the previous
+          version is put back, and that image is skipped until a newer one is out. A rollback can't undo changes the new
+          version already made to its data, so keep backups.
+        </p>
         <label class="check">
           <input v-model="form.autoUpdateEnabled" type="checkbox" />
           Apply updates automatically
@@ -652,6 +715,15 @@
               <option v-for="h in 24" :key="h - 1" :value="h - 1">{{ String(h - 1).padStart(2, '0') }}:00 – {{ String(h - 1).padStart(2, '0') }}:59</option>
             </select>
           </label>
+          <label class="field-label">
+            Wait before installing a new image (days)
+            <input v-model.number="form.autoUpdateMinAgeDays" type="number" min="0" max="30" step="1" inputmode="numeric" class="input mt-1 max-w-[10rem] pointer-coarse:h-11" aria-describedby="min-age-hint" />
+          </label>
+          <p id="min-age-hint" class="text-xs text-slate-500">
+            Time for a bad or hacked release to be noticed and withdrawn. Counted from when homeport first sees the image;
+            an image that changes again and again is installed after four times this long. 0 installs at the next run.
+            Updates you start yourself never wait.
+          </p>
           <div class="space-y-2">
             <p class="text-xs text-slate-500">
               Opt-in targets — a stack/project name or a container name per row (the Updates page has one-click
@@ -673,6 +745,32 @@
             >+ Add target</button>
           </div>
         </div>
+      </section>
+
+      <!-- Disk cleanup -->
+      <section v-show="inCategory('cleanup')" id="cleanup" class="card card-pad scroll-mt-8 space-y-3.5">
+        <h2 class="text-[15px] font-semibold text-slate-100">Disk cleanup</h2>
+        <p class="text-xs text-slate-500">
+          Every update leaves the previous image behind. Once a day, after 05:00 server time and never during an update,
+          homeport can remove what nothing has used for 7 days, on every host. That leaves a week to go back to a
+          previous version. It never removes volumes, containers or images that still have a name. Results are on the
+          <NuxtLink to="/activity" class="link">Activity</NuxtLink> page.
+        </p>
+        <p v-if="!form.allowStacks" class="callout callout-info text-xs"><Icon name="info" />Turn on compose stacks under Capabilities first: cleanup needs the same permission as removing images by hand.</p>
+        <label class="check" :class="form.allowStacks ? '' : 'is-locked'">
+          <input v-model="form.cleanupImages" type="checkbox" :disabled="!form.allowStacks" />
+          <span>
+            Remove old images without a name
+            <span class="block text-[11px] text-slate-500">the 7 days are counted by homeport, from when it first sees that nothing uses the image. A socket proxy needs <code>IMAGES=1</code> and <code>POST=1</code></span>
+          </span>
+        </label>
+        <label class="check" :class="form.allowStacks ? '' : 'is-locked'">
+          <input v-model="form.cleanupBuildCache" type="checkbox" :disabled="!form.allowStacks" />
+          <span>
+            Remove old build cache
+            <span class="block text-[11px] text-slate-500">for images you build yourself. The next build after a cleanup is slower, and needs everything it downloads to still be available. A socket proxy needs <code>BUILD=1</code> and <code>POST=1</code></span>
+          </span>
+        </label>
       </section>
 
       <!-- Registry credentials (private images) -->
@@ -867,6 +965,7 @@ const loadError = ref('')
 const writable = ref(true)
 const npmApiSecretSet = ref(false) // a secret is stored server-side (masked); blank on save = keep
 const traefikApiPasswordSet = ref(false)
+const cloudflareApiTokenSet = ref(false)
 
 // Domain sources (server/utils/providers/sources-core.ts DOMAIN_PROVIDER_IDS), '' = auto-detect
 const PROVIDER_OPTIONS = [
@@ -907,6 +1006,7 @@ const CATEGORY_OF: Record<string, string> = {
   alerts: 'monitoring',
   silences: 'monitoring',
   autoupdate: 'updates',
+  cleanup: 'updates',
   registries: 'updates',
   account: 'security',
   'two-factor': 'security',
@@ -958,6 +1058,7 @@ const sections = computed(() =>
     { id: 'alerts', label: 'Alerts' },
     { id: 'silences', label: 'Silences' },
     { id: 'autoupdate', label: 'Auto-update' },
+    { id: 'cleanup', label: 'Disk cleanup' },
     ...(form.updateCheckEnabled || form.allowUpdates ? [{ id: 'registries', label: 'Registry credentials' }] : []),
     { id: 'backup', label: 'Backup' },
     { id: 'appearance', label: 'Appearance' },
@@ -1028,6 +1129,10 @@ async function testProvider() {
     traefikApiUrl: form.traefikApiUrl,
     traefikApiUser: form.traefikApiUser,
     traefikApiPassword: form.traefikApiPassword,
+    cloudflaredConfigPath: form.cloudflaredConfigPath,
+    cloudflareAccountId: form.cloudflareAccountId,
+    cloudflareTunnelId: form.cloudflareTunnelId,
+    cloudflareApiToken: form.cloudflareApiToken,
   }
   const r = await $fetch<{ ok: boolean; provider: string | null; message?: string }>('/api/test/provider', { method: 'POST', body })
   return { ok: r.ok, message: r.message || (r.ok ? `${r.provider}: ok` : 'no provider') }
@@ -1046,6 +1151,10 @@ const form = reactive({
   traefikApiUrl: '',
   traefikApiUser: '',
   traefikApiPassword: '',
+  cloudflaredConfigPath: '',
+  cloudflareAccountId: '',
+  cloudflareTunnelId: '',
+  cloudflareApiToken: '',
   npmApiUrl: '',
   npmApiIdentity: '',
   npmApiSecret: '',
@@ -1071,6 +1180,9 @@ const form = reactive({
   alertUpdates: false,
   alertDomains: true,
   alertCerts: true,
+  alertLogs: false,
+  alertDisk: true,
+  alertDiskPercent: 90,
   maintenanceWindows: [] as { id: string; days: number[]; start: string; end: string; note?: string }[],
   smtpHost: '',
   smtpPort: 587,
@@ -1094,6 +1206,9 @@ const form = reactive({
   autoUpdateEnabled: false,
   autoUpdateHour: 4,
   autoUpdateTargets: [] as string[],
+  autoUpdateMinAgeDays: 3,
+  cleanupImages: false,
+  cleanupBuildCache: false,
   alertTransitions: { down: true, unhealthy: true, recovered: false },
   alertDebounceSamples: 3,
   alertCooldownSec: 3600,
@@ -1412,6 +1527,7 @@ async function loadSettings() {
     writable.value = r.writable
     npmApiSecretSet.value = !!r.settings.npmApiSecretSet
     traefikApiPasswordSet.value = !!r.settings.traefikApiPasswordSet
+    cloudflareApiTokenSet.value = !!r.settings.cloudflareApiTokenSet
     smtpPassSet.value = !!r.settings.smtpPassSet
     oidcSecretSet.value = !!r.settings.oidcClientSecretSet
     loaded.value = true
@@ -1447,6 +1563,8 @@ async function save() {
     // a saved password leaves the field (it is never sent back): show it as stored
     traefikApiPasswordSet.value = !!r?.settings?.traefikApiPasswordSet
     form.traefikApiPassword = ''
+    cloudflareApiTokenSet.value = !!r?.settings?.cloudflareApiTokenSet
+    form.cloudflareApiToken = ''
     const savedHosts = r?.settings?.hosts ?? []
     if (savedHosts.length === form.hosts.length) {
       form.hosts.forEach((h: HostRow, i: number) => {

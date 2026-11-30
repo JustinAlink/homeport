@@ -12,6 +12,10 @@ export type AlertKind =
   | 'cert-expiring'
   | 'cert-renewed'
   | 'cert-invalid'
+  | 'disk-low'
+  | 'disk-ok'
+  /** a scheduled cleanup's result: logged to Activity, never sent */
+  | 'cleanup'
   /** a snooze, pause or resume: logged to Activity, never sent */
   | 'silence'
 
@@ -224,11 +228,12 @@ const hostOfId = (id: string) => {
  * wiped while it was down and, back online, they counted as brand new, so neither
  * the outage nor anything that failed to come back with it was ever reported. They
  * are kept while their host is offline. host:<id> keys go when the host is removed
- * from the config; domain:<url> keys belong to the domain evaluator.
+ * from the config; domain:<url> and disk:<id> keys belong to their own evaluators
+ * (a disk key dropped here would alert again on every tick).
  */
 export function pruneServiceStates(state: Record<string, unknown>, liveIds: Set<string>, hostsOnline: Record<string, boolean>): void {
   for (const id of Object.keys(state)) {
-    if (id.startsWith('domain:')) continue
+    if (id.startsWith('domain:') || id.startsWith('disk:')) continue
     if (id.startsWith('host:')) {
       if (!(id.slice(5) in hostsOnline)) delete state[id]
       continue

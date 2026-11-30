@@ -1,7 +1,7 @@
 import { connect as netConnect, type Socket } from 'node:net'
 import { connect as tlsConnect } from 'node:tls'
 import { parseReply, authPlain, buildMessage, splitAddresses } from './smtp-core.ts'
-import { eventText } from './format.ts'
+import { plainText } from './format.ts'
 import type { AlertEvent, Notifier } from './types.ts'
 
 // A deliberately small SMTP client — enough for "homeport mails its admin":
@@ -117,7 +117,7 @@ export function createEmailNotifier(cfg: SmtpConfig): Notifier {
     name: `email (${cfg.to})`,
     async send(event: AlertEvent) {
       try {
-        await sendMail(cfg, `homeport · ${event.name}`, eventText(event))
+        await sendMail(cfg, `homeport · ${event.name}`, plainText(event))
         return { ok: true }
       } catch (e: any) {
         return { ok: false, error: e?.message || String(e) }

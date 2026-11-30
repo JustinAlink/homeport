@@ -4,7 +4,7 @@ import { spawn } from 'node:child_process'
 import { hostname } from 'node:os'
 import { getConfig } from './config'
 import { getHosts } from './hosts'
-import { listContainersFor } from './docker'
+import { getDockerFor, listContainersFor, oneShot } from './docker'
 import { listNetworksFor } from './networks'
 import {
   findComposeFile,
@@ -24,6 +24,10 @@ import {
 import { detectNetworkError, findSubnetConflicts, subnetsFromComposeConfig } from './networks-core'
 import { dockerConfigJson, pullInterruptedByPrune, PRUNE_INTERRUPTED_HINT } from './registry-core'
 import { selfIdPrefix } from './self-update-core'
+import { createContainerLock, ContainerBusyError } from './container-lock-core'
+import { repoAndTag, workedBefore } from './update-guard-core'
+import { markUpdated } from './update-cache'
+import { duringUpdate, imageIdOf, lastLogLines, pointBack, waitUntilFine } from './update-guard'
 
 // Compose stacks come from three places, in resolution priority order:
 //   1. HOMEPORT_STACKS_DIR subdirs (dirname = project name) — homeport's own,
@@ -478,23 +482,154 @@ async function emitNetworkHints(name: string, output: string, emit: (line: strin
   }
 }
 
+/**
+ * One operation per stack at a time, whatever started it. Two updates from git
+ * race on `git reset` in the same folder, and an update waits minutes for its
+ * services: an "up" in between would be undone by its rollback.
+ */
+export const stackLock = createContainerLock()
+export const stackKey = (name: string) => `stack::${name}`
+
+/** Throws ContainerBusyError while an operation runs on the stack. */
+export function assertStackFree(name: string): void {
+  const key = stackKey(name)
+  if (stackLock.isBusy(key)) throw new ContainerBusyError(key, stackLock.holder(key) || 'another operation')
+}
+
+/** One compose command of an operation, with hints when it fails. */
+async function composeStep(name: string, args: string[], emit: (line: string) => void): Promise<boolean> {
+  emit(`$ docker compose -p ${name} ${args.join(' ')}`)
+  const lines: string[] = []
+  const { code } = await runCompose(name, args, (l) => {
+    lines.push(l)
+    emit(l)
+  })
+  if (code === 0) return true
+  emit(`✗ exited with code ${code}`)
+  if (pullInterruptedByPrune(lines.join('\n'))) emit(`⚠ ${PRUNE_INTERRUPTED_HINT}`)
+  await emitNetworkHints(name, lines.join('\n'), emit)
+  return false
+}
+
 /** Run a stack operation (up/down/restart/pull) as a streamed op. */
 export async function runStackOp(name: string, op: StackOp, emit: (line: string) => void): Promise<boolean> {
-  for (const args of composeArgs(op)) {
-    emit(`$ docker compose -p ${name} ${args.join(' ')}`)
-    const lines: string[] = []
-    const capture = (l: string) => {
-      lines.push(l)
-      emit(l)
+  if (op === 'pull') return (await updateStack(name, emit)).ok
+  return stackLock.run([stackKey(name)], `"${op}"`, async () => {
+    for (const args of composeArgs(op)) {
+      if (!(await composeStep(name, args, emit))) return false
     }
-    const { code } = await runCompose(name, args, capture)
-    if (code !== 0) {
-      emit(`✗ exited with code ${code}`)
-      if (pullInterruptedByPrune(lines.join('\n'))) emit(`⚠ ${PRUNE_INTERRUPTED_HINT}`)
-      await emitNetworkHints(name, lines.join('\n'), emit)
-      return false
-    }
+    emit('✓ done')
+    return true
+  })
+}
+
+interface StackContainer {
+  id: string
+  service: string
+  image: string
+  imageId: string
+  worked: boolean
+}
+
+async function stackContainers(name: string): Promise<StackContainer[]> {
+  const host = getHosts()[0]
+  const docker = getDockerFor(host)
+  const list = (await listContainersFor(host)).filter((c) => c.project === name && c.service && c.labels['com.docker.compose.oneoff'] !== 'True')
+  return Promise.all(
+    list.map(async (c) => {
+      const info: any = await (docker.getContainer(c.id).inspect as any)(oneShot())
+      return { id: c.id, service: c.service!, image: info.Config?.Image || '', imageId: info.Image, worked: workedBefore(info.State ?? {}) }
+    }),
+  )
+}
+
+/**
+ * Wait until the new containers of these services work. Returns what doesn't
+ * ("app: its health check fails"); `seen` holds the containers from before, so
+ * one compose left alone isn't checked. Fail-open when Docker can't say: there
+ * is nothing to base a rollback on.
+ */
+async function brokenServices(name: string, services: Set<string>, seen: Set<string>, emit: (line: string) => void): Promise<string[]> {
+  if (!services.size) return []
+  const docker = getDockerFor(getHosts()[0])
+  let fresh: StackContainer[]
+  try {
+    fresh = (await stackContainers(name)).filter((c) => services.has(c.service) && !seen.has(c.id))
+  } catch (e: any) {
+    emit(`⚠ could not check the new containers: ${e?.message || e}`)
+    return []
   }
-  emit('✓ done')
-  return true
+  for (const c of fresh) seen.add(c.id)
+  if (fresh.length) emit(`Checking that the new containers work: ${[...new Set(fresh.map((c) => c.service))].join(', ')}`)
+  const broken: string[] = []
+  await Promise.all(
+    fresh.map(async (c) => {
+      const { ok, detail } = await waitUntilFine(docker, c.id)
+      emit(`${ok ? '✓' : '✗'} ${c.service}: ${detail}`)
+      if (ok) return
+      broken.push(`${c.service}: ${detail}`)
+      for (const line of await lastLogLines(docker, c.id)) emit(`  ${c.service} | ${line}`)
+    }),
+  )
+  return broken
+}
+
+/**
+ * Update a stack: pull, up, then check the services that got a new image. When
+ * one that worked before doesn't any more (or `up` itself fails), every changed
+ * service goes back to its previous image, so services released together keep
+ * matching versions. `rolledBack` is only set when that was tried. The last line
+ * emitted is always the summary: it ends up in notifications, log lines don't.
+ */
+export async function updateStack(name: string, emit: (line: string) => void): Promise<{ ok: boolean; rolledBack?: boolean }> {
+  return stackLock.run([stackKey(name)], 'an update', () =>
+    duringUpdate(async () => {
+      const docker = getDockerFor(getHosts()[0])
+      let before: StackContainer[] = []
+      try {
+        before = await stackContainers(name)
+      } catch (e: any) {
+        emit(`⚠ could not read what the stack runs now, so a failed update can't be rolled back: ${e?.message || e}`)
+      }
+
+      const [pull, up] = composeArgs('pull')
+      if (!(await composeStep(name, pull!, emit))) return { ok: false }
+
+      // an image pinned to a digest or changed in the compose file has no name to point back
+      const changed: StackContainer[] = []
+      for (const c of before) {
+        const now = repoAndTag(c.image) ? await imageIdOf(docker, c.image) : null
+        if (now && now !== c.imageId) changed.push(c)
+      }
+      const worked = new Set(changed.filter((c) => c.worked).map((c) => c.service))
+      const seen = new Set(before.map((c) => c.id))
+
+      const started = await composeStep(name, up!, emit)
+      const broken = started ? await brokenServices(name, worked, seen, emit) : ['docker compose up failed']
+      if (!broken.length) {
+        for (const c of changed) markUpdated(getHosts()[0]!.id, c.image)
+        emit('✓ done')
+        return { ok: true }
+      }
+      // nothing worked before: there is nothing better to go back to
+      if (!worked.size) return { ok: false }
+
+      emit('Putting the previous images back…')
+      const problem = `update failed (${broken.join('; ')})`
+      let stillBroken: string[]
+      try {
+        for (const c of changed) await pointBack(docker, c.image, c.imageId)
+        const back = await composeStep(name, [...up!, '--pull', 'never'], emit)
+        stillBroken = back ? await brokenServices(name, worked, seen, emit) : ['docker compose up failed']
+      } catch (e: any) {
+        stillBroken = [e?.message || String(e)]
+      }
+      emit(
+        stillBroken.length
+          ? `✗ ${problem} and the ROLLBACK FAILED (${stillBroken.join('; ')}): check this stack by hand`
+          : `✗ ${problem}, rolled back: the previous versions are running again`,
+      )
+      return { ok: false, rolledBack: !stillBroken.length }
+    }),
+  )
 }

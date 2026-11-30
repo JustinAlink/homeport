@@ -25,7 +25,8 @@ export const SOURCE_PROXY_IMAGES: Record<string, string[]> = {
   Caddy: ['caddy', 'lucaslorentz/caddy-docker-proxy'],
   'caddy-docker-proxy': ['lucaslorentz/caddy-docker-proxy'],
   Pangolin: ['fosrl/newt', 'fosrl/pangolin-cli'],
+  'Cloudflare Tunnel': ['cloudflare/cloudflared'],
 }
 
 /** Sources served through a tunnel: no local proxy answers for their domains over HTTP. */
-export const TUNNEL_SOURCES = ['Pangolin']
+export const TUNNEL_SOURCES = ['Pangolin', 'Cloudflare Tunnel']

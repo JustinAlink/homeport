@@ -124,7 +124,7 @@ test('renderTemplate: substitutes placeholders, blanks unknowns', () => {
 test('webhook buildBody: presets shape the payload', () => {
   const e = { id: 'h::c', name: 'web', host: 'vps', kind: 'down' as const, from: 'running', to: 'exited', at: 0 }
   assert.match(eventText(e), /web is down/)
-  assert.deepEqual(JSON.parse(buildBody({ name: 'd', url: 'x', preset: 'discord' }, e).body), { content: eventText(e) })
+  assert.deepEqual(JSON.parse(buildBody({ name: 'd', url: 'x', preset: 'discord' }, e).body), { content: eventText(e), allowed_mentions: { parse: [] } })
   assert.deepEqual(JSON.parse(buildBody({ name: 's', url: 'x', preset: 'slack' }, e).body), { text: eventText(e) })
   const ntfy = buildBody({ name: 'n', url: 'x', preset: 'ntfy' }, e)
   assert.equal(ntfy.headers?.['content-type'], 'text/plain')

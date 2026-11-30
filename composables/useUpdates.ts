@@ -15,6 +15,9 @@ export interface UpdateEntry {
   rebuilt?: { digest: string }
   /** the name a container listed by bare image id was created from (its tag moved since) */
   ref?: string
+  /** when homeport first saw the pending image, and since when any update is pending */
+  seenAt?: number
+  pendingSince?: number
 }
 
 // Duplicated from server/utils/registry-core.ts (no shared/ dir in this app — server
@@ -70,12 +73,15 @@ function changelogUrlForImage(image: string): string | undefined {
 export function useUpdates() {
   const enabled = useState('hp:upd-enabled', () => false)
   const entries = useState<Record<string, UpdateEntry>>('hp:upd', () => ({}))
+  /** host id → container name or `stack:<name>` → the update auto-update rolled back */
+  const rolledBack = useState<Record<string, Record<string, string>>>('hp:upd-rolled-back', () => ({}))
 
   async function refresh() {
     try {
-      const r = await $fetch<{ enabled: boolean; entries: Record<string, UpdateEntry> }>('/api/updates')
+      const r = await $fetch<{ enabled: boolean; entries: Record<string, UpdateEntry>; rolledBack?: typeof rolledBack.value }>('/api/updates')
       enabled.value = r.enabled
       entries.value = r.entries
+      rolledBack.value = r.rolledBack ?? {}
     } catch {
       // keep last
     }
@@ -99,5 +105,5 @@ export function useUpdates() {
     return changelogUrlForImage(imageNameFor(s))
   }
 
-  return { enabled, entries, refresh, entryFor, imageNameFor, changelogUrlFor }
+  return { enabled, entries, rolledBack, refresh, hostKeyOf, entryFor, imageNameFor, changelogUrlFor }
 }

@@ -47,6 +47,12 @@ export interface HomeportConfig {
   /** Optional basic-auth login for the Traefik API. */
   traefikApiUser: string
   traefikApiPassword: string
+  /** cloudflared's config.yml, for a locally managed Cloudflare Tunnel */
+  cloudflaredConfigPath: string
+  /** or the three values to read a dashboard-managed tunnel through Cloudflare's API */
+  cloudflareAccountId: string
+  cloudflareTunnelId: string
+  cloudflareApiToken: string
   /** Proxy-admin (write) credentials for the single host. */
   npmApiUrl: string
   npmApiIdentity: string
@@ -109,6 +115,9 @@ export interface HomeportConfig {
   /** alert when a running container's domain answers 5xx or nothing */
   alertDomains: boolean
   alertCerts: boolean
+  alertLogs: boolean
+  alertDisk: boolean
+  alertDiskPercent: number
   /** Email (SMTP) alert channel — active when host/from/to are set. */
   smtpHost: string
   smtpPort: number
@@ -121,6 +130,10 @@ export interface HomeportConfig {
   autoUpdateEnabled: boolean
   autoUpdateHour: number
   autoUpdateTargets: string[]
+  /** days a new image waits before auto-update takes it (0 = none) */
+  autoUpdateMinAgeDays: number
+  cleanupImages: boolean
+  cleanupBuildCache: boolean
   /** Which transitions to notify on. */
   alertTransitions: AlertTransitions
   /** Consecutive bad samples before an alert fires (anti-flap). */
@@ -233,6 +246,10 @@ export function getConfig(): HomeportConfig {
     traefikApiUrl: envStr('HOMEPORT_TRAEFIK_API_URL') ?? s.traefikApiUrl ?? '',
     traefikApiUser: envStr('HOMEPORT_TRAEFIK_API_USER') ?? s.traefikApiUser ?? '',
     traefikApiPassword: envStr('HOMEPORT_TRAEFIK_API_PASSWORD') ?? s.traefikApiPassword ?? '',
+    cloudflaredConfigPath: envStr('HOMEPORT_CLOUDFLARED_CONFIG') ?? s.cloudflaredConfigPath ?? '',
+    cloudflareAccountId: envStr('HOMEPORT_CLOUDFLARE_ACCOUNT_ID') ?? s.cloudflareAccountId ?? '',
+    cloudflareTunnelId: envStr('HOMEPORT_CLOUDFLARE_TUNNEL_ID') ?? s.cloudflareTunnelId ?? '',
+    cloudflareApiToken: envStr('HOMEPORT_CLOUDFLARE_API_TOKEN') ?? s.cloudflareApiToken ?? '',
     npmApiUrl: envStr('HOMEPORT_NPM_API_URL') ?? s.npmApiUrl ?? '',
     npmApiIdentity: envStr('HOMEPORT_NPM_API_IDENTITY') ?? s.npmApiIdentity ?? '',
     npmApiSecret: envStr('HOMEPORT_NPM_API_SECRET') ?? s.npmApiSecret ?? '',
@@ -329,6 +346,9 @@ export function getConfig(): HomeportConfig {
     alertUpdates: s.alertUpdates ?? false,
     alertDomains: s.alertDomains ?? true,
     alertCerts: s.alertCerts ?? true,
+    alertLogs: s.alertLogs ?? false,
+    alertDisk: s.alertDisk ?? true,
+    alertDiskPercent: Math.min(99, Math.max(50, s.alertDiskPercent ?? 90)),
     smtpHost: s.smtpHost ?? '',
     smtpPort: s.smtpPort ?? 587,
     smtpSecure: s.smtpSecure ?? false,
@@ -339,6 +359,9 @@ export function getConfig(): HomeportConfig {
     autoUpdateEnabled: s.autoUpdateEnabled ?? false,
     autoUpdateHour: Math.min(23, Math.max(0, s.autoUpdateHour ?? 4)),
     autoUpdateTargets: s.autoUpdateTargets ?? [],
+    autoUpdateMinAgeDays: Math.min(30, Math.max(0, s.autoUpdateMinAgeDays ?? 3)),
+    cleanupImages: s.cleanupImages ?? false,
+    cleanupBuildCache: s.cleanupBuildCache ?? false,
     alertTransitions: {
       down: s.alertTransitions?.down ?? true,
       unhealthy: s.alertTransitions?.unhealthy ?? true,
@@ -392,6 +415,10 @@ export function getEnvLocks() {
     traefikApiUrl: envStr('HOMEPORT_TRAEFIK_API_URL') !== undefined,
     traefikApiUser: envStr('HOMEPORT_TRAEFIK_API_USER') !== undefined,
     traefikApiPassword: envStr('HOMEPORT_TRAEFIK_API_PASSWORD') !== undefined,
+    cloudflaredConfigPath: envStr('HOMEPORT_CLOUDFLARED_CONFIG') !== undefined,
+    cloudflareAccountId: envStr('HOMEPORT_CLOUDFLARE_ACCOUNT_ID') !== undefined,
+    cloudflareTunnelId: envStr('HOMEPORT_CLOUDFLARE_TUNNEL_ID') !== undefined,
+    cloudflareApiToken: envStr('HOMEPORT_CLOUDFLARE_API_TOKEN') !== undefined,
     npmApiUrl: envStr('HOMEPORT_NPM_API_URL') !== undefined,
     npmApiIdentity: envStr('HOMEPORT_NPM_API_IDENTITY') !== undefined,
     npmApiSecret: envStr('HOMEPORT_NPM_API_SECRET') !== undefined,
@@ -429,6 +456,7 @@ export function getSettingsView(): Omit<PersistedSettings, 'registryCreds' | 'ho
   dockerMode: 'local' | 'ssh'
   npmApiSecretSet: boolean
   traefikApiPasswordSet: boolean
+  cloudflareApiTokenSet: boolean
   smtpPassSet: boolean
   hosts: MaskedHost[]
   oidcClientSecretSet: boolean
@@ -450,6 +478,11 @@ export function getSettingsView(): Omit<PersistedSettings, 'registryCreds' | 'ho
     traefikApiUser: s.traefikApiUser || '',
     traefikApiPassword: '',
     traefikApiPasswordSet: !!(s.traefikApiPassword || process.env.HOMEPORT_TRAEFIK_API_PASSWORD),
+    cloudflaredConfigPath: s.cloudflaredConfigPath || '',
+    cloudflareAccountId: s.cloudflareAccountId || '',
+    cloudflareTunnelId: s.cloudflareTunnelId || '',
+    cloudflareApiToken: '',
+    cloudflareApiTokenSet: !!(s.cloudflareApiToken || process.env.HOMEPORT_CLOUDFLARE_API_TOKEN),
     npmApiUrl: s.npmApiUrl || '',
     npmApiIdentity: s.npmApiIdentity || '',
     // Secrets are masked out of the view (never sent to the browser). A companion
@@ -479,9 +512,15 @@ export function getSettingsView(): Omit<PersistedSettings, 'registryCreds' | 'ho
     alertUpdates: s.alertUpdates ?? false,
     alertDomains: s.alertDomains ?? true,
     alertCerts: s.alertCerts ?? true,
+    alertLogs: s.alertLogs ?? false,
+    alertDisk: s.alertDisk ?? true,
+    alertDiskPercent: Math.min(99, Math.max(50, s.alertDiskPercent ?? 90)),
     autoUpdateEnabled: s.autoUpdateEnabled ?? false,
     autoUpdateHour: s.autoUpdateHour ?? 4,
     autoUpdateTargets: s.autoUpdateTargets ?? [],
+    autoUpdateMinAgeDays: Math.min(30, Math.max(0, s.autoUpdateMinAgeDays ?? 3)),
+    cleanupImages: s.cleanupImages ?? false,
+    cleanupBuildCache: s.cleanupBuildCache ?? false,
     smtpHost: s.smtpHost ?? '',
     smtpPort: s.smtpPort ?? 587,
     smtpSecure: s.smtpSecure ?? false,

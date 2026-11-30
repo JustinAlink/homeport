@@ -361,11 +361,15 @@ export function demoUpdates(): Record<string, any> {
       localDigest: `sha256:${'ab'.repeat(8)}${i}`,
       remoteDigest: status === 'update' ? `sha256:${'cd'.repeat(8)}${i}` : `sha256:${'ab'.repeat(8)}${i}`,
       checkedAt: Date.now() - 3600_000,
+      ...(status === 'update' ? { seenAt: Date.now() - 86_400_000, pendingSince: Date.now() - 86_400_000 } : {}),
       ...(DEMO_VERSIONS[s.image] ?? { tagKind: tagKindOf(tag) }),
     }
   })
   return out
 }
+
+/** vaultwarden's stack (the demo's "infra") had its last auto-update rolled back. */
+export const demoRolledBack = { default: { 'stack:infra': `sha256:${'cd'.repeat(8)}8` } }
 
 /** A demo version switch: the container now runs the new tag (and is current). */
 export function demoSwitchTag(name: string, tag: string, digest?: string) {
@@ -374,14 +378,22 @@ export function demoSwitchTag(name: string, tag: string, digest?: string) {
   seed.image = withTag(seed.image, tag) + (digest ? `@${digest}` : '')
   demoUpdateState[`default|${seed.image}`] = 'current'
 }
-export function demoApplyUpdate(image: string) {
+
+export async function demoRunUpdate(image: string, emit: (line: string) => void) {
+  for (const line of ['Pulling the new image…', 'Replacing the container…', 'Checking that it works…']) {
+    emit(line)
+    await new Promise((r) => setTimeout(r, 700))
+  }
   demoUpdateState[`default|${image}`] = 'current'
-  return [
-    { step: 'pull', ok: true, detail: image },
-    { step: 'stop + rename old', ok: true },
-    { step: 'create + start new', ok: true },
-    { step: 'remove old', ok: true },
-  ]
+  return {
+    steps: [
+      { step: 'pull', ok: true, detail: image },
+      { step: 'stop + rename old', ok: true },
+      { step: 'create + start new', ok: true },
+      { step: 'check it works', ok: true, detail: 'healthy' },
+      { step: 'remove old', ok: true },
+    ],
+  }
 }
 
 // ---- demo activity feed ----
@@ -396,6 +408,8 @@ export function demoActivity() {
     { id: 'demo-12', name: 'restic-backup', kind: 'down', from: 'running', to: 'exited', at: now - 11 * H },
     { id: 'demo-5', name: 'umami-db', kind: 'unhealthy', from: 'healthy', to: 'unhealthy', at: now - 26 * H },
     { id: 'demo-5', name: 'umami-db', kind: 'recovered', from: 'unhealthy', to: 'healthy', at: now - 25.7 * H },
+    { id: 'disk:main', name: 'Main disk', host: 'demo', kind: 'disk-low', from: '90%', to: '92% full, 19.0 GiB free', at: now - 1 * H },
+    { id: 'cleanup|default', name: 'Cleanup', host: 'demo', kind: 'cleanup', from: '', to: 'removed 3 images (up to 1.4 GiB)', at: now - 4 * H },
     { id: 'cert:demo-blog', name: 'blog.example.com', kind: 'cert-expiring', from: "Let's Encrypt", to: 'expires soon (5 days left)', at: now - 2 * H },
     { id: 'default|qbittorrent', name: 'qbittorrent', kind: 'silence', from: 'alerts on', to: 'snoozed until it recovers', at: now - 3 * H },
   ].sort((a, b) => b.at - a.at)
@@ -822,7 +836,7 @@ export function demoStackAction(name: string, op: string): string {
     op === 'update'
       ? [`$ git fetch origin main`, 'From https://github.com/example/media-stack', '   a1b2c3d..e4f5a6b  main -> origin/main', '$ git reset --hard FETCH_HEAD', "HEAD is now at e4f5a6b Add hardware transcode profile", `$ docker compose -p ${name} up -d --build --remove-orphans`, `✔ Container ${name}-app-1  Started`, '✓ done']
       : op === 'pull'
-      ? [`$ docker compose -p ${name} pull`, 'Pulling images…', '✔ images up to date', `$ docker compose -p ${name} up -d`, `✔ Container ${name}-app-1  Started`, '✓ done']
+      ? [`$ docker compose -p ${name} pull`, 'Pulling images…', '✔ images up to date', `$ docker compose -p ${name} up -d`, `✔ Container ${name}-app-1  Started`, 'Checking that the new containers work: app', '✓ app: healthy', '✓ done']
       : op === 'down'
         ? [`$ docker compose -p ${name} down`, `✔ Container ${name}-app-1  Removed`, '✓ done']
         : [`$ docker compose -p ${name} ${op} -d`, `✔ Container ${name}-app-1  Started`, '✓ done']
@@ -969,7 +983,11 @@ export function demoStorage() {
     { id: 'sha256:demo-pelican', ref: 'ghcr.io/pelican-dev/panel:latest', dangling: false, size: 812 * 1024 ** 2, createdAt: Date.now() - 20 * DAY, attached: [] },
     { id: 'sha256:demo-dangling', ref: '4be2a1c3d5e6', dangling: true, size: 96 * 1024 ** 2, createdAt: Date.now() - 15 * DAY, attached: [] },
   ].filter((i) => !demoRemovedImages.has(i.id))
-  return { volumes, images }
+  const disks = [
+    { id: 'main', name: 'Main disk', total: 238 * 1024 ** 3, free: 19 * 1024 ** 3, percent: 92 },
+    { id: 'data', name: "homeport's data disk", total: 3.6 * 1024 ** 4, free: 1.5 * 1024 ** 4, percent: 59 },
+  ]
+  return { volumes, images, disks }
 }
 export function demoVolumeSizes(): Record<string, number> {
   return {

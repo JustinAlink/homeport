@@ -2,9 +2,10 @@ import { getConfig, getEnvLocks } from '../../utils/config'
 import { getHosts, type HostConfig } from '../../utils/hosts'
 import { readSettings } from '../../utils/settings'
 import { listContainersFor } from '../../utils/docker'
-import { readHostSources } from '../../utils/providers'
+import { readHostSources, savedTunnel } from '../../utils/providers'
+import type { TunnelConfig } from '../../utils/providers/cloudflare'
 import { DOMAIN_PROVIDER_IDS } from '../../utils/providers/sources-core'
-import { keptPassword } from '../../utils/host-secrets-core'
+import { keptPassword, keptToken } from '../../utils/host-secrets-core'
 
 // Test the domain sources: how many routes each one reads, with a few samples.
 // The settings page sends its on-screen proxy fields, so a Traefik API URL or
@@ -33,6 +34,19 @@ function withOverrides(host: HostConfig, body: Record<string, unknown>): HostCon
   return next
 }
 
+/** The tunnel as typed on the settings page. Blank token: the stored one, for the same account only. */
+function tunnelWithOverrides(saved: TunnelConfig, body: Record<string, unknown>): TunnelConfig {
+  const locks = getEnvLocks() as Record<string, boolean>
+  const typed = (key: string) => (typeof body[key] === 'string' && !locks[key] ? (body[key] as string).trim().slice(0, 500) : undefined)
+  const accountId = typed('cloudflareAccountId') ?? saved.accountId
+  return {
+    configPath: typed('cloudflaredConfigPath') ?? saved.configPath,
+    accountId,
+    tunnelId: typed('cloudflareTunnelId') ?? saved.tunnelId,
+    token: locks.cloudflareApiToken ? saved.token : keptToken(typed('cloudflareApiToken') ?? '', saved.token, accountId, saved.accountId),
+  }
+}
+
 export default defineEventHandler(async (event) => {
   const cfg = getConfig()
   if (cfg.demo) {
@@ -53,7 +67,8 @@ export default defineEventHandler(async (event) => {
 
   let sources
   try {
-    sources = await readHostSources(host, listContainersFor(host))
+    const saved = savedTunnel(host)
+    sources = await readHostSources(host, listContainersFor(host), { tunnel: saved && tunnelWithOverrides(saved, body) })
   } catch (e: any) {
     return { ok: false, provider: null, message: `Could not list containers: ${e?.message || e}` }
   }

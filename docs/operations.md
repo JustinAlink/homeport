@@ -64,7 +64,21 @@ in the owning compose file, or remove and recreate an unused network.
 outlived a deleted stack or container (deletes keep volumes by default) shows up here as
 *unused* and can be removed — volumes with a hard two-step confirm (that's your data),
 images casually (worst case is a re-pull). Volume disk usage is computed on demand
-("Calculate sizes" — it walks the volume contents).
+("Calculate sizes", which walks the volume contents). At the top it shows how full the disks of
+homeport's own machine are.
+
+**Scheduled cleanup** (Settings → Updates, off by default) removes leftovers once a day, after
+05:00 server time, on every host. It has a switch for images and one for build cache:
+
+- **Images** that have no name and that no container has used for 7 days, counted by homeport
+  from when it first sees them unused. Docker's own prune goes by the date an image was *built*,
+  so it can remove the version an update replaced a minute ago. homeport removes images one by
+  one and never by force, so Docker refuses any that is in use. Needs `IMAGES=1 POST=1`.
+- **Build cache** not used for 7 days. The next build may be slower, and needs everything it
+  downloads to still be available. Needs `BUILD=1 POST=1`.
+
+It never removes volumes, containers or images that have a name. It waits while an update or
+another operation runs, and reports what it did on the Activity page.
 
 ## Deleting things completely
 

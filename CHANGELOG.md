@@ -1,5 +1,79 @@
 # Changelog
 
+## v2.41.0 (2026-11-30)
+
+### Safer updates
+
+- **homeport checks that an app works after its update**, and puts the
+  previous version back if it doesn't. Working means its health check passes
+  or, without one, that it stays up for 30 seconds. An app that stops, keeps
+  restarting or turns unhealthy is rolled back, and the failed version's last
+  log lines are shown. One that is only slow to start is left running, as it
+  may be migrating its database. This covers image updates of stacks (Pull &
+  up and auto-update), and updates and version switches of other containers.
+  - In a stack, every service the update changed goes back, so they keep
+    matching versions. The image name points at the old version again, so a
+    later recreate doesn't bring the failed one back.
+  - **A rollback can't undo changes the new version already made to its
+    data.** Keep backups.
+  - Not covered: updates from git, a version switch in a stack (it changes
+    the compose file), and containers that weren't working before.
+- **Auto-update waits 3 days before it installs a new image** (Settings,
+  Updates: 0 to 30 days). That leaves time for a bad or hacked release to be
+  noticed. The wait counts from when homeport first sees the image. An image
+  that keeps changing is installed after four times the wait, and a stack
+  waits for all its new images. Updates you start yourself never wait.
+  **If you use auto-update, updates already waiting also start their 3 days
+  after you install this version. Set it to 0 for the old behaviour.**
+- **Auto-update skips a version it rolled back** until a newer image is out.
+  The Updates page says so, and shows until when an image waits.
+- **Updates run in the background**, so a slow health check no longer runs
+  into a reverse proxy's time limit, and each one shows what it is doing.
+  Scripts that call `/api/updates/apply` or `/api/updates/switch` still get
+  their answer at the end, now after the health check (up to 10 minutes). Add
+  `"background": true` to get an operation to follow instead.
+- **One operation per stack at a time.** Starting a second one, or deleting
+  the stack, gets a "busy" answer until the first is done.
+
+### Alerts and disk space
+
+- **Down and unhealthy alerts say why**: the exit code, "out of memory", or
+  how often the health check failed in a row. Activity and the MCP server show
+  it too, and custom templates get `{{why}}`.
+- **Log lines in alerts** (off by default): the last 10 lines, and the failing
+  health check's output, also as `{{log}}`. Known secrets are masked, and the
+  text can't ping people or break out of its code block. Logs can still hold
+  personal data, and they go to every channel. They are never stored.
+- **Disk alerts**: on by default when alerts are on, when a disk of homeport's
+  own machine is 90% full (adjustable from 50 to 99), and when it has space
+  again. The Storage page shows how full the disks are.
+- **Disk cleanup** (off by default; Settings, Updates): once a day, remove
+  images without a name, build cache, or both, after nothing has used them
+  for 7 days. It never removes volumes, containers or images that have a
+  name, and never runs during an update.
+
+### Domains
+
+- **Cloudflare Tunnels as a domain source**, from cloudflared's config file or,
+  for a tunnel set up in the dashboard, Cloudflare's API with a read-only
+  token. A tunnel only adds domains no other source has, so one that points at
+  your reverse proxy doesn't hide the app behind it. See
+  [domain sources](docs/domain-sources.md#cloudflare-tunnel).
+
+### Fixes
+
+- A project update on the stack page (containers homeport has no compose file
+  for) showed a green "Update finished" even when one had failed.
+- Operations that are quiet for a while, such as a big download, no longer
+  look disconnected behind a reverse proxy.
+- Large sizes are shown in TiB.
+
+Tested on real Docker 29: crashes, failing health checks, slow starts and
+one-shot jobs, stacks (including `pull_policy: always`), auto-update, an
+out-of-memory kill, the disk alerts and the cleanup. Tunnel rules were
+compared with cloudflared 2026.11.2. Cloudflare's API was only tried with an
+invalid token, as that needs no account.
+
 ## v2.40.2 (2026-11-27)
 
 Single sign-on, after testing against real Pocket ID 2.19 and Zitadel 4.20

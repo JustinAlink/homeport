@@ -9,12 +9,20 @@
 // homeport and compose reach the daemon THROUGH, and recreating it mid-run
 // severs that transport (the 2026-08-05 incident; see buildHelperPayload).
 
+import type { UpdateEntry } from './registry-core.ts'
+import { updateSignature, type Seen } from '../../shared/utils/auto-update.ts'
+
 export interface AutoCandidate {
   id: string
   name: string
+  /** the name to pull (a container whose name moved is listed by bare id) */
   image: string
   project: string | null
   labels: Record<string, string>
+  /** the pending image */
+  digest: string
+  /** known long enough (readyAt) */
+  ready: boolean
 }
 
 export interface AutoPlan {
@@ -22,8 +30,23 @@ export interface AutoPlan {
   stacks: string[]
   /** Containers to update via direct pull + recreate. */
   directs: AutoCandidate[]
-  skipped: { name: string; reason: 'self' | 'self-project' | 'label-optout' }[]
+  skipped: { name: string; reason: 'self' | 'self-project' | 'label-optout' | 'too-new' | 'unchecked' | 'rolled-back' }[]
 }
+
+/**
+ * When the pending image was first seen. Counted by homeport rather than read
+ * from the image, whose build date can be missing or made up. A failed check
+ * keeps the times, a new digest restarts them, no pending update clears them.
+ */
+export function seenTimes(prev: Seen | undefined, entry: Pick<UpdateEntry, 'status' | 'remoteDigest'>, now: number): Seen {
+  if (entry.status === 'error') return { seenDigest: prev?.seenDigest, seenAt: prev?.seenAt, pendingSince: prev?.pendingSince }
+  if (entry.status !== 'update' || !entry.remoteDigest) return {}
+  const same = prev?.seenDigest === entry.remoteDigest
+  return { seenDigest: entry.remoteDigest, seenAt: (same ? prev?.seenAt : undefined) ?? now, pendingSince: prev?.pendingSince ?? now }
+}
+
+/** The local day, to run something once per day. */
+export const dayKey = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
 
 /** Fire once per local day, in the configured hour. */
 export function isAutoUpdateDue(nowHour: number, cfgHour: number, lastDay: string | undefined, todayKey: string): boolean {
@@ -37,6 +60,10 @@ export function planAutoUpdate(opts: {
   selfIdPrefix?: string
   /** homeport's own compose project: nothing in it is updated unattended */
   selfProject?: string | null
+  /** container name or `stack:<name>` to the signature of the update that was rolled back */
+  rolledBack?: Record<string, string>
+  /** projects with an image whose last check failed: a stack's pull takes that one too, however new it is */
+  unchecked?: Set<string>
 }): AutoPlan {
   const targets = new Set(opts.targets.map((t) => t.trim()).filter(Boolean))
   const plan: AutoPlan = { stacks: [], directs: [], skipped: [] }
@@ -59,9 +86,19 @@ export function planAutoUpdate(opts: {
       continue
     }
     if (c.project && opts.managedStacks.includes(c.project)) stackSet.add(c.project)
+    else if (!c.ready) plan.skipped.push({ name: c.name, reason: 'too-new' })
+    else if (opts.rolledBack?.[c.name] === updateSignature([c.digest])) plan.skipped.push({ name: c.name, reason: 'rolled-back' })
     else plan.directs.push(c)
   }
 
-  plan.stacks = [...stackSet].sort()
+  // A stack's pull takes every pending image in it, so all of them must be ready
+  // (the ones that didn't opt in too).
+  for (const stack of [...stackSet].sort()) {
+    const pending = opts.candidates.filter((c) => c.project === stack)
+    if (pending.some((c) => !c.ready)) plan.skipped.push({ name: `stack ${stack}`, reason: 'too-new' })
+    else if (opts.unchecked?.has(stack)) plan.skipped.push({ name: `stack ${stack}`, reason: 'unchecked' })
+    else if (opts.rolledBack?.[`stack:${stack}`] === updateSignature(pending.map((c) => c.digest))) plan.skipped.push({ name: `stack ${stack}`, reason: 'rolled-back' })
+    else plan.stacks.push(stack)
+  }
   return plan
 }

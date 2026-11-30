@@ -20,9 +20,13 @@ export default defineEventHandler((event) => {
   }
 
   const onLine = () => flush()
+  // a health check or a big pull can be silent for minutes, and reverse proxies
+  // cut a silent connection after about one
+  const heartbeat = setInterval(() => stream.push(JSON.stringify({ ping: true })), 25_000)
+  stream.onClosed(() => clearInterval(heartbeat))
   const onDone = () => {
     flush()
-    stream.push(JSON.stringify({ done: true, ok: op.ok }))
+    stream.push(JSON.stringify({ done: true, ok: op.ok, result: op.result }))
     op.emitter.off('line', onLine)
     op.emitter.off('done', onDone)
     stream.close() // let the client know it's over instead of holding the SSE open
@@ -30,7 +34,7 @@ export default defineEventHandler((event) => {
 
   flush()
   if (op.done) {
-    stream.push(JSON.stringify({ done: true, ok: op.ok }))
+    stream.push(JSON.stringify({ done: true, ok: op.ok, result: op.result }))
     stream.close()
   } else {
     op.emitter.on('line', onLine)

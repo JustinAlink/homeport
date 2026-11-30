@@ -1,6 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { isAutoUpdateDue, planAutoUpdate, type AutoCandidate } from '../server/utils/auto-update-core.ts'
+import { isAutoUpdateDue, planAutoUpdate, seenTimes, type AutoCandidate } from '../server/utils/auto-update-core.ts'
+import { readyAt, updateSignature } from '../shared/utils/auto-update.ts'
 
 const c = (over: Partial<AutoCandidate>): AutoCandidate => ({
   id: 'abcdef123456',
@@ -8,6 +9,8 @@ const c = (over: Partial<AutoCandidate>): AutoCandidate => ({
   image: 'nginx:alpine',
   project: null,
   labels: {},
+  digest: 'sha256:new',
+  ready: true,
   ...over,
 })
 
@@ -100,4 +103,81 @@ test('plan: siblings in homeport\'s own project are skipped, managed or not', ()
   const unmanaged = planAutoUpdate({ candidates: [proxy], targets: [], managedStacks: [], selfProject: 'homeport' })
   assert.equal(unmanaged.directs.length, 0)
   assert.deepEqual(unmanaged.skipped, [{ name: 'docker-socket-proxy', reason: 'self-project' }])
+})
+
+test('plan: a new image waits, and a stack waits for every pending image in it', () => {
+  const p = planAutoUpdate({
+    candidates: [
+      c({ name: 'web', ready: false }),
+      c({ name: 'app', project: 'media' }),
+      // not opted in itself, but the stack's pull would take it too
+      c({ name: 'db', project: 'media', ready: false, labels: { 'hub.autoupdate': 'false' } }),
+      c({ name: 'blog', project: 'blog' }),
+    ],
+    targets: ['web', 'app', 'blog'],
+    managedStacks: ['media', 'blog'],
+  })
+  assert.deepEqual(p.directs, [])
+  assert.deepEqual(p.stacks, ['blog'])
+  assert.deepEqual(p.skipped, [
+    { name: 'web', reason: 'too-new' },
+    { name: 'db', reason: 'label-optout' },
+    { name: 'stack media', reason: 'too-new' },
+  ])
+})
+
+test('plan: a stack with an image that could not be checked waits (its pull would take that one too)', () => {
+  const candidates = [c({ name: 'app', project: 'media' }), c({ name: 'blog', project: 'blog' }), c({ name: 'solo', project: 'other' })]
+  const p = planAutoUpdate({ candidates, targets: ['media', 'blog', 'other'], managedStacks: ['media', 'blog'], unchecked: new Set(['media', 'other']) })
+  assert.deepEqual(p.stacks, ['blog'])
+  assert.deepEqual(p.skipped, [{ name: 'stack media', reason: 'unchecked' }])
+  assert.deepEqual(p.directs.map((d) => d.name), ['solo']) // updated on its own: nothing else comes along
+})
+
+test('plan: a rolled-back update is skipped until any newer image', () => {
+  const opts = { targets: ['web', 'media'], managedStacks: ['media'], rolledBack: { web: 'sha256:bad', 'stack:media': 'sha256:a,sha256:b' } }
+  const held = planAutoUpdate({
+    ...opts,
+    candidates: [c({ name: 'web', digest: 'sha256:bad' }), c({ name: 'x', project: 'media', digest: 'sha256:b' }), c({ name: 'y', project: 'media', digest: 'sha256:a' })],
+  })
+  assert.deepEqual([held.stacks, held.directs, held.skipped.map((s) => s.reason)], [[], [], ['rolled-back', 'rolled-back']])
+  const newer = planAutoUpdate({
+    ...opts,
+    candidates: [c({ name: 'web', digest: 'sha256:fixed' }), c({ name: 'x', project: 'media', digest: 'sha256:fixed' }), c({ name: 'y', project: 'media', digest: 'sha256:a' })],
+  })
+  assert.deepEqual([newer.stacks, newer.directs.map((d) => d.name)], [['media'], ['web']])
+})
+
+test('signature: order and repeats do not matter', () => {
+  assert.equal(updateSignature(['b', 'a', 'b']), updateSignature(['a', 'b']))
+})
+
+const DAY = 86_400_000
+
+test('seen times: kept across checks and errors, restarted by a new digest, cleared when current', () => {
+  const first = seenTimes(undefined, { status: 'update', remoteDigest: 'sha256:1' }, 1000)
+  assert.deepEqual(first, { seenDigest: 'sha256:1', seenAt: 1000, pendingSince: 1000 })
+  assert.deepEqual(seenTimes(first, { status: 'update', remoteDigest: 'sha256:1' }, 2000), first)
+  const failed = seenTimes(first, { status: 'error' }, 3000)
+  assert.deepEqual(failed, first)
+  assert.deepEqual(seenTimes(failed, { status: 'update', remoteDigest: 'sha256:2' }, 4000), { seenDigest: 'sha256:2', seenAt: 4000, pendingSince: 1000 })
+  assert.deepEqual(seenTimes(first, { status: 'current', remoteDigest: 'sha256:1' }, 5000), {})
+})
+
+test('ready: after the wait, with room for a daily run that comes a little early', () => {
+  const e = { seenAt: 0, pendingSince: 0 }
+  assert.ok(readyAt(e, 3, 0) > 2.9 * DAY)
+  assert.ok(readyAt(e, 3, 0) <= 3 * DAY - 10 * 60_000)
+  assert.equal(readyAt(e, 0, 0), 0) // off
+  assert.ok(readyAt({}, 3, 10 * DAY) > 10 * DAY) // never seen yet: counts from now
+})
+
+test('ready: an image rebuilt every day is still taken after four times the wait', () => {
+  let seen = {}
+  let taken = -1
+  for (let day = 0; day < 30 && taken < 0; day++) {
+    seen = seenTimes(seen, { status: 'update', remoteDigest: `sha256:${day}` }, day * DAY)
+    if (readyAt(seen, 3, day * DAY) <= day * DAY) taken = day
+  }
+  assert.equal(taken, 12)
 })

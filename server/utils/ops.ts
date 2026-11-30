@@ -14,6 +14,8 @@ export interface Op extends LineBuffer {
   ok: boolean | null
   /** Last failure message (survives even after the line buffer is trimmed). */
   error?: string
+  /** What the operation returned besides ok, sent with the final event. */
+  result?: unknown
   startedAt: number
   finishedAt: number
   emitter: EventEmitter
@@ -32,8 +34,8 @@ function prune() {
   }
 }
 
-/** Start an operation; `run` reports progress via emit() and resolves ok/fail. */
-export function startOp(title: string, run: (emit: (line: string) => void) => Promise<boolean>): string {
+/** Start an operation; `run` reports progress via emit() and resolves ok/fail, or both with a result. */
+export function startOp(title: string, run: (emit: (line: string) => void) => Promise<boolean | { ok: boolean; result: unknown }>): string {
   prune()
   const id = `op${++counter}-${Date.now().toString(36)}`
   const op: Op = { id, title, lines: [], trimmed: 0, done: false, ok: null, startedAt: Date.now(), finishedAt: 0, emitter: new EventEmitter() }
@@ -46,7 +48,9 @@ export function startOp(title: string, run: (emit: (line: string) => void) => Pr
   }
 
   run(emit)
-    .then((ok) => {
+    .then((r) => {
+      const ok = typeof r === 'boolean' ? r : r.ok
+      if (typeof r !== 'boolean') op.result = r.result
       op.ok = ok
       if (!ok) op.error = op.lines.at(-1) || 'operation failed'
     })

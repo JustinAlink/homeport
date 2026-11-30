@@ -136,9 +136,16 @@ function mapContainer(c: Docker.ContainerInfo): RawContainer {
   }
 }
 
+/**
+ * Ids of old containers an update keeps, stopped and renamed, until the new one
+ * works. Minutes can pass, and listed they would look like an app that went
+ * down: a false alert and an extra card on the dashboard.
+ */
+export const beingReplaced = new Set<string>()
+
 export async function listContainersFor(host: HostConfig): Promise<RawContainer[]> {
   const list = await getDockerFor(host).listContainers({ all: true, ...oneShot() })
-  return list.map(mapContainer)
+  return list.filter((c) => !beingReplaced.has(c.Id)).map(mapContainer)
 }
 
 export interface ContainerMount {
