@@ -33,12 +33,16 @@ npm run smoke               # boots the demo build and visits every page
                             # (once: npx playwright install chromium)
 npm run e2e                 # browser suites in test/e2e (~7 min), incl. an
                             # accessibility gate; `npm run e2e -- pins` runs one
+npm run test:docker         # updates, rollbacks and cleanup on a real Docker that
+                            # runs in a container of its own (~40 min, not in CI);
+                            # `npm run test:docker -- stacks` runs one suite
 npm run shots               # regenerate the README screenshots in docs/
 ```
 
-- **CI** runs all of these on every push and PR (`.github/workflows/ci.yml`);
-  pushing a `v*` tag builds + publishes the multi-arch image to GHCR and
-  creates the GitHub Release from the CHANGELOG (`release.yml`).
+- **CI** runs the unit tests, typecheck, build, smoke and e2e on every push and
+  PR (`.github/workflows/ci.yml`); pushing a `v*` tag runs them again, and only
+  if they pass publishes the multi-arch image to GHCR and creates the GitHub
+  Release from the CHANGELOG (`release.yml`).
 - Pure logic lives in `*-core.ts` modules with **no runtime relative imports**
   (node's test runner can't resolve extensionless paths) and gets unit tests.
   Anything touching fs/network/Docker wraps a core module.

@@ -1,5 +1,122 @@
 # Changelog
 
+## v2.41.2 (2026-12-01)
+
+**Install this soon if homeport updates your apps: it fixes bugs that could
+make an app lose sight of its data, or damage it.**
+
+### Updates: your data
+
+- **Volumes without a name keep their data.** When homeport replaced a single
+  container, any volume without a name (an image's `VOLUME`, `-v /data`, or
+  `--mount` without a source) was swapped for a new, empty one. The update
+  succeeded, but the app started from scratch. This affected updates, version
+  switches, environment changes and recreates in every version that has them,
+  but not stacks that are updated with Pull & up, as compose keeps these
+  volumes. **homeport didn't delete the old data.** It stays in an unused
+  volume until something like `docker volume prune` removes it, so don't prune
+  before you have looked:
+  [how to find it](https://github.com/JustinAlink/homeport/blob/main/docs/operations.md#find-data-left-in-an-old-volume).
+- **The old version can't be started beside the new one.** During the check,
+  the old container is kept, stopped. Restart or Start on a page that was
+  already open could start it, and two copies writing to the same files can
+  corrupt a database. homeport now refuses every action on that container
+  until the update is done, and an update won't replace a container while
+  another action on it is running. The same goes for a stack's own actions
+  while one of its containers is replaced: Restart started the old version
+  too, and Up could remove the new one. If homeport restarts in the middle of
+  an update, the old container can be left behind (its name ends in `-old-`
+  and a number). Up, Restart and Pull & up of its stack now stop and name it,
+  instead of starting it.
+- **A rollback no longer downgrades another app, or goes back too far.** It
+  made the image name mean the old version again, also when another app
+  already ran the new one. The next Up then moved that app back, and an older
+  database can't read newer data. A name that others use now stays on the new
+  version, and homeport warns you to pin the previous one before the next Up
+  of the stack that was rolled back. Within a stack, a rollback could also
+  pick the older version of a stopped container. Now it goes back to what was
+  running. If the running containers disagree, it changes nothing and says so.
+- **An environment change or recreate keeps the version you run**, even if the
+  image name now means a newer one. It used to install that one unchecked.
+- **An app that was stopped isn't started** by an update, environment change or
+  recreate of its container, also when you stop it during the download (for a
+  backup, say). Auto-update now skips stopped containers, and stacks with
+  nothing running. Pull & up still starts a stack.
+- **A download that fails halfway is an error.** Docker reports some of these
+  at the end of a download that otherwise looks fine, so homeport could go on
+  with the old image and call it updated. If a stack's images can't all be
+  downloaded, or `up` fails before it replaces anything, the names that the
+  download changed go back, so the next Up doesn't install those versions. One
+  you built or pulled yourself earlier stays.
+- **One update at a time per image name**, because a name can move for a
+  moment. A second update, recreate or environment change that uses the same
+  name gets a "busy" answer.
+- **Containers that can't be replaced safely are refused** before anything is
+  downloaded or stopped: those started with `--rm`, which Docker deletes when
+  they stop, and those that use another container's network or share theirs
+  (`--network container:...`, often a VPN). The same goes for those with
+  `--volumes-from`, and for the socket proxy homeport reaches Docker through,
+  as replacing that could cut homeport off halfway. Use the tool that created
+  them.
+- If homeport can't read what a stack runs, it doesn't update it. It used to go
+  on without its check and rollback. If it can't check the new containers
+  afterwards, it says so instead of reporting success.
+
+### Updates: is the new version working?
+
+- **An app that ends with exit code 0 is rolled back too**, if it worked before
+  the update. That used to count as success, and the old version was deleted.
+- **Fewer wrong rollbacks.** Restarts don't count in the first minute, or after
+  the app has stayed up for 30 seconds, because some apps exit until their
+  database is ready. In a stack, an app that keeps restarting or is unhealthy
+  gets up to a minute longer after the last other one works. "Unhealthy"
+  doesn't count between two restarts, and an early restart no longer makes a
+  long migration fail.
+- **Stopping the new container yourself during the check is no longer a
+  failure**, if Docker would normally have restarted it. Without a restart
+  policy homeport can't tell the difference, and still rolls back.
+- With `on-failure:N`, homeport rolls back as soon as Docker gives up.
+- **A stuck update ends.** In a stack update, `docker compose up` gets 20
+  minutes. Then homeport stops it and tells you what hasn't started. It rolls
+  nothing back, as a service may still be moving its data. Any other compose
+  command gets 2 hours. When homeport updates a single container, the download
+  stops after 10 minutes without progress.
+- If `up` fails before it replaces anything, homeport now says so, instead of
+  possibly reporting a failed rollback.
+
+### Auto-update and alerts
+
+- **A version you updated to by hand and that was rolled back** is now skipped
+  by auto-update too, if the last update check had found it. It stays skipped
+  when a different image in the same stack gets an update.
+- Taking a stack down for a nightly backup no longer restarts its 3-day wait.
+- An image built on this machine under a name without an owner (like compose's
+  `stack-web`) no longer keeps its stack from being auto-updated.
+- On the Updates page, stacks outside homeport's stacks folder show the notes
+  for each container, because that's how auto-update updates them. "Check now"
+  says so when an update is running.
+- Disk alerts send no reminders once usage is below the limit, and end when you
+  raise the limit above it. They name homeport's own machine, not the first
+  host on the list, which can be a different machine.
+
+### Phones and tablets
+
+- **Button labels fit again.** In v2.41.1, filter buttons on phones could be
+  narrower than their text.
+- **The dashboard starts with what needs attention.** It now comes before the
+  resource graph, which starts closed on phones until you open it. Your choice
+  is remembered.
+- The Snooze menu and the catalog's sources menu no longer open partly off
+  screen, and file names in a stack's file list are visible on phones.
+- Text fields, checkboxes, tabs, the main menu and more buttons are at least
+  44 px on touch screens.
+
+### For contributors
+
+- `npm run test:docker` tests updates, rollbacks, auto-update, alerts and
+  cleanup on a real Docker, inside a container that is removed afterwards.
+- Releases now wait until CI passes.
+
 ## v2.41.1 (2026-11-30)
 
 - **Buttons are at least 44 px on touch screens**, so they are easier to hit.

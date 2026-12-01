@@ -2,7 +2,8 @@
 
 Deeper homeport topics, split out of the main [README](../README.md#compose-stacks) to keep it lean:
 the file browser, adopting projects started outside homeport, the networks and storage managers,
-complete deletes, "Pool overlaps" troubleshooting, the health check, and the exposure report.
+complete deletes, finding data left in an old volume, "Pool overlaps" troubleshooting, the
+health check, and the exposure report.
 
 ## File browser
 
@@ -89,6 +90,55 @@ a full cleanup:
   also remove its domains from the reverse proxy (when proxy management is enabled).
 - **Container delete** (service page danger zone): also delete anonymous volumes, its image,
   and its proxy domains — the matching routes are shown before you confirm.
+
+## Find data left in an old volume
+
+Before v2.41.2, homeport gave a single container new, empty volumes in place of any **without a
+name** when it updated or recreated it, switched its version, or changed its environment. The
+old data stays in an unused volume **until something like `docker volume prune` removes it**, so
+look before you prune.
+
+1. List the unused volumes without a name, oldest first. Other tools leave these behind too, so
+   most of them may have nothing to do with this:
+
+   ```bash
+   docker volume ls -q -f dangling=true | grep -E '^[0-9a-f]{64}$' | xargs -r docker volume inspect -f '{{.CreatedAt}}  {{.Name}}' | sort
+   ```
+
+2. Look inside one (read-only):
+
+   ```bash
+   docker run --rm -v VOLUME:/old:ro busybox ls -la /old
+   ```
+
+3. If it holds your app's data, find the volume the app uses now. It is the one mounted at the
+   same path:
+
+   ```bash
+   docker inspect -f '{{range .Mounts}}{{.Name}}  {{.Destination}}{{println}}{{end}}' APP
+   ```
+
+4. Stop the app and back up **both** volumes. The current one holds everything the app saved
+   since the update:
+
+   ```bash
+   docker stop APP
+   docker run --rm -v OLD:/data:ro -v "$PWD":/backup busybox tar czf /backup/old.tar.gz -C /data .
+   docker run --rm -v CURRENT:/data:ro -v "$PWD":/backup busybox tar czf /backup/current.tar.gz -C /data .
+   ```
+
+5. Check that both backup files can be read and hold what you expect, with
+   `tar tzf old.tar.gz` and `tar tzf current.tar.gz`. The next command **deletes what is in the
+   current volume** and puts the old data there. It doesn't merge the two:
+
+   ```bash
+   docker run --rm -v OLD:/old:ro -v CURRENT:/current busybox sh -c 'find /current -mindepth 1 -delete && cp -a /old/. /current/'
+   docker start APP
+   ```
+
+The old data can be from an older version of the app. Most apps update it when they start, but
+some databases need their own upgrade steps first (PostgreSQL after a new major version, for
+example), so read the app's upgrade notes.
 
 ## When a deploy fails on "Pool overlaps"
 

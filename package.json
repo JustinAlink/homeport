@@ -1,6 +1,6 @@
 {
   "name": "homeport",
-  "version": "2.41.1",
+  "version": "2.41.2",
   "private": true,
   "type": "module",
   "scripts": {
@@ -11,6 +11,7 @@
     "smoke": "node test/smoke.mjs",
     "postinstall": "nuxt prepare",
     "e2e": "node test/e2e/run.mjs",
+    "test:docker": "node test/docker/run.mjs",
     "shots": "node scripts/readme-shots.mjs",
     "typecheck": "nuxi prepare && vue-tsc -b --noEmit"
   },

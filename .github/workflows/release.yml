@@ -20,6 +20,14 @@ env:
   IMAGE: ghcr.io/justinalink/homeport
 
 jobs:
+  # The checks from main, on exactly the tagged commit. Without them a tag on a
+  # commit that fails would still become :latest. The images build meanwhile, by
+  # digest only: they get no name, and there is no release, until this passes.
+  ci:
+    uses: ./.github/workflows/ci.yml
+    permissions:
+      contents: read
+
   build:
     strategy:
       matrix:
@@ -64,7 +72,7 @@ jobs:
           retention-days: 1
 
   publish:
-    needs: build
+    needs: [build, ci]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:

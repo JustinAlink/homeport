@@ -475,16 +475,33 @@ count) groups them by compose project:
 - **Managed stacks** (in homeport's stacks dir) update with **Pull & up** — the compose way.
 - **Unmanaged projects & standalone containers** update via pull + recreate-in-place
   (watchtower-style, config preserved, with rollback). The page follows the container to
-  its new id afterwards. Settings that only came from the old image (its `ENV`, `CMD`,
-  labels) are not carried over, so the new image's own defaults apply.
+  its new id afterwards. Volumes go along, also those without a name. Settings that only came
+  from the old image (its `ENV`, `CMD`, labels) don't, so the new image's own defaults apply.
+  Containers started with `--rm` or `--volumes-from`, ones that use another container's
+  network or share theirs, and the socket proxy homeport uses can't be replaced safely:
+  homeport refuses before it changes anything. A stopped container is replaced but not started.
 - **After an update homeport checks that the app works**: its health check passes or, without
-  one, it stays up for 30 seconds. If it stops, keeps restarting or turns unhealthy, the
-  previous version is put back, and the failed version's last log lines are shown (unless logs
-  are switched off). In a stack,
-  every service the update changed goes back, so they keep matching versions. An app that is
-  only slow to start is left running: it may be migrating its database. A rollback **can't undo
-  changes the new version already made to its data**, so keep backups. Not covered: updates
-  from git, a version switch in a stack, and containers that weren't working before.
+  one, it stays up for 30 seconds. If it stops (with any exit code), keeps restarting or turns
+  unhealthy, the previous version is put back, and the failed version's last log lines are
+  shown (unless logs are switched off). In a stack, every service the update changed goes back,
+  so they keep matching versions. An app that is only slow to start is left running: it may be
+  migrating its database. A rollback **can't undo changes the new version already made to its
+  data**, so keep backups. Not covered: updates from git, a version switch in a stack, and
+  containers that weren't working before.
+  - Until the check is done, the old container can't be started or changed from homeport: two
+    copies writing to the same data can corrupt it. Don't start it with another tool either.
+  - After a rollback the image name means the old version again, unless another container
+    already runs the new one: going back would downgrade that one the next time it is
+    recreated. homeport then warns you to pin the old version before the next Up. If a stack's
+    running containers had different versions of one image, it rolls nothing back and says so.
+  - If you stop the new container during the check, it stays stopped, as long as Docker would
+    normally have restarted it. Otherwise (no restart policy, or `on-failure` after exit code
+    0) that looks like a failure, and homeport rolls back.
+  - In a stack update, `docker compose up` gets 20 minutes. After that homeport stops it and
+    says what hasn't started, but rolls nothing back: a service may still be moving its data.
+  - If homeport restarts during a check, the old container can stay behind, stopped, with a name
+    that ends in `-old-` and a number. Don't start it. If the new one works, remove the old one.
+    Until then, Up, Restart and Pull & up of its stack stop and name it.
 - **What kind of update it is**, in plain words: a pinned release like `1.32.0` that was
   rebuilt (usually base-image security fixes, low risk), a newer release on a line tag like
   `5-alpine`, or `latest`, which can be anything including a new major version.
@@ -507,14 +524,16 @@ count) groups them by compose project:
 - **Scheduled automatic updates** (opt-in, off by default): pick a daily hour and opt
   targets in with the "auto" toggles on the Updates page, the target list in settings, or
   a `hub.autoupdate=true` label. Managed stacks pull & up, the rest recreate; homeport
-  itself is always skipped (it has its own **self-update**: the sidebar button, or Settings → Backup & about). Every
-  applied or failed update is reported through your alert channels.
+  itself is always skipped (it has its own **self-update**: the sidebar button, or Settings → Backup & about).
+  So are stopped containers, and stacks with nothing running. Every applied or failed update is
+  reported through your alert channels.
   - **New images wait 3 days first** (0 to 30, adjustable), so a bad or hacked release can be
     noticed and withdrawn. The wait counts from when homeport first sees an image; one that
     keeps changing is installed after four times as long. Right before installing, homeport
     checks that the image is still the one that waited. A stack waits for all its new images,
     and while one of its images can't be checked. Updates you start yourself never wait.
-  - **A rolled-back image is skipped** until a newer one is out. The Updates page says so, and
+  - **A rolled-back image is skipped** until a newer one is out, also when you started the
+    update yourself and the last check had found that image. The Updates page says so, and
     shows until when an image waits.
   The hour is the container's local time — set `TZ` on the homeport container if that
   should mean *your* local time.
