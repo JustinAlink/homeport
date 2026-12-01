@@ -59,7 +59,7 @@ export async function startServer({ port = 3390, copyFrom, extraEnv = {}, data =
       HOMEPORT_ALLOW_CONTROL: 'true', HOMEPORT_UPDATE_CHECK: 'true', HOMEPORT_ALLOW_UPDATES: 'true', HOMEPORT_ALLOW_STACKS: 'true', HOMEPORT_COLLECTOR_INTERVAL: '10', ...extraEnv },
   })
   child.stdout.on('data', (b) => log.push(String(b))); child.stderr.on('data', (b) => log.push(String(b)))
-  process.on('exit', () => child.kill())
+  process.on('exit', () => child.kill('SIGKILL')) // a normal stop waits for an open browser's live connections
   const BASE = `http://127.0.0.1:${port}`
   for (let i = 0; i < 60; i++) { try { if ((await fetch(`${BASE}/login`)).ok) break } catch {} ; await sleep(500) }
   const login = await fetch(`${BASE}/api/auth/login`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ password: 'pw-test' }) })
