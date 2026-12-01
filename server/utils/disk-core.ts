@@ -28,5 +28,12 @@ export function distinctDisks(disks: (DiskInfo | null)[]): DiskInfo[] {
   return out
 }
 
-/** Low on space? Once alerted it must drop 3 points under the limit, so it can't flap around it. */
-export const diskLow = (percent: number, limit: number, firing: boolean) => percent >= (firing ? limit - 3 : limit)
+/**
+ * Low on space? Once alerted it must drop 3 points under the limit, so it can't
+ * flap around it. In between ("hold") the alert stays, but without reminders, as
+ * it is under the limit.
+ */
+export function diskLevel(percent: number, limit: number, firing: boolean): 'low' | 'hold' | 'ok' {
+  if (percent >= limit) return 'low'
+  return firing && percent >= limit - 3 ? 'hold' : 'ok'
+}

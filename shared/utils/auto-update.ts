@@ -25,3 +25,11 @@ export function readyAt(e: Seen, minDays: number, now: number): number {
 
 /** What an update would install, to recognise one that was rolled back before. */
 export const updateSignature = (digests: string[]) => [...new Set(digests)].sort().join(',')
+
+/**
+ * Would this update install what was rolled back? Also when other images came in
+ * since: only a newer one of those that were rolled back is worth another try.
+ */
+export const isHeld = (signature: unknown, digests: string[]) =>
+  // a container can be called "constructor", which every object has
+  typeof signature === 'string' && !!signature && signature.split(',').every((d) => digests.includes(d))

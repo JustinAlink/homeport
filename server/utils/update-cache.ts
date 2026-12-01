@@ -50,6 +50,12 @@ export function persist() {
 
 export const keyOf = (hostId: string, image: string) => `${hostId}|${image}`
 
+/** What an update of this image (as Docker lists it) would install, as last checked. */
+export function pendingDigest(hostId: string, image: string): string | undefined {
+  const entry = load()[keyOf(hostId, image)]
+  return entry?.status === 'update' ? entry.remoteDigest : undefined
+}
+
 /**
  * An update was applied: clear its badge now, not at the next daily check. False
  * when the image was never checked. The waiting times go with it, or the next

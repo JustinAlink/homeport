@@ -1,5 +1,5 @@
 import { getHosts } from '../utils/hosts'
-import { getDockerFor, oneShot } from '../utils/docker'
+import { actOnContainer, oneShot } from '../utils/docker'
 import { getConfig } from '../utils/config'
 import { splitServiceId } from '../utils/service-id'
 import { demoSetResources } from '../utils/demo'
@@ -41,10 +41,10 @@ export default defineEventHandler(async (event) => {
   if (!host) throw createError({ statusCode: 404, statusMessage: 'Unknown host' })
 
   try {
-    await getDockerFor(host).getContainer(containerId).update({ ...fields, ...oneShot() })
+    await actOnContainer(host, containerId, (c) => c.update({ ...fields, ...oneShot() }))
     return { ok: true }
   } catch (e: any) {
     const { statusCode, statusMessage } = mapResourcesError(e)
-    throw createError({ statusCode, statusMessage })
+    throw createError({ statusCode: e?.statusCode === 409 ? 409 : statusCode, statusMessage })
   }
 })

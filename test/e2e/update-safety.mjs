@@ -130,15 +130,25 @@ const FAILED = 'update failed: it keeps restarting (exit code 3) (rolled back: t
     ['/api/stacks/media/delete', {}],
     ['/api/settings', { cleanupImages: true, alertLogs: true, autoUpdateMinAgeDays: 0 }],
     ['/api/test/provider', { cloudflaredConfigPath: '/etc/passwd' }],
+    ['/api/updates/check', {}],
+    ['/api/control', { id: 'demo-0', action: 'restart' }],
+    ['/api/restart-policy', { id: 'demo-0', policy: 'always' }],
+    ['/api/resources', { id: 'demo-0', cpus: 1 }],
+    ['/api/env', { id: 'demo-0', env: [] }],
+    ['/api/recreate', { id: 'demo-0' }],
+    ['/api/networks/connect', { id: 'demo-0', network: 'bridge' }],
+    ['/api/networks/disconnect', { id: 'demo-0', network: 'bridge' }],
+    ['/api/containers/file', { id: 'demo-0', root: '/', path: 'x', content: 'x' }, 'PUT'],
   ]
   const reads = ['/api/updates', '/api/storage', '/api/activity', `/api/ops/${op}`]
   await ctx.clearCookies()
-  for (const [path, data] of writes) check(`signed out: POST ${path} is refused`, (await page.request.post(BASE + path, { data })).status() === 401)
+  const send = ([path, data, method = 'POST']) => page.request.fetch(BASE + path, { method, data })
+  for (const w of writes) check(`signed out: writing ${w[0]} is refused`, (await send(w)).status() === 401)
   for (const path of [...reads, '/api/settings']) check(`signed out: GET ${path} is refused`, (await page.request.get(BASE + path)).status() === 401)
 
   const login = await page.request.post(BASE + '/api/auth/login', { data: { username: 'reader', password: 'viewer-pass-123' } })
   check('the read-only user signs in', login.status() === 200, String(login.status()))
-  for (const [path, data] of writes) check(`read-only user: POST ${path} is refused`, (await page.request.post(BASE + path, { data })).status() === 403)
+  for (const w of writes) check(`read-only user: writing ${w[0]} is refused`, (await send(w)).status() === 403)
   check('read-only user: settings (with the token flags) stay closed', (await page.request.get(BASE + '/api/settings')).status() === 403)
   for (const path of reads) check(`read-only user: GET ${path} works, as before`, (await page.request.get(BASE + path)).status() === 200)
   await done()
@@ -150,12 +160,34 @@ for (const logs of [true, false]) {
   const docker = fakeDocker(3259)
   const { BASE, page, ctx, check, done } = await boot({
     port: logs ? 3254 : 3255,
-    env: { HOMEPORT_DEMO: 'false', DOCKER_HOST: 'tcp://127.0.0.1:3259', HOMEPORT_LOGS: String(logs), HOMEPORT_PING: 'false', HOMEPORT_UPDATE_CHECK: 'false', HOMEPORT_ALLOW_STACKS: 'false' },
+    env: { HOMEPORT_DEMO: 'false', DOCKER_HOST: 'tcp://127.0.0.1:3259', HOMEPORT_LOGS: String(logs), HOMEPORT_PING: 'false', HOMEPORT_ALLOW_STACKS: 'false', HOMEPORT_ALLOW_CONTROL: 'true', HOMEPORT_ALLOW_CONTAINER_FILES: 'true' },
   })
   const when = logs ? 'logs on' : 'logs off'
   await page.request.post(BASE + '/api/users', { data: { username: 'reader', password: 'viewer-pass-123' } })
   const started = await page.request.post(BASE + '/api/updates/apply', { data: { id: 'default::old1', background: true } })
   const { opId } = await started.json()
+  for (let i = 0; i < 40 && !docker.log.some((l) => l.startsWith('POST /containers/new1/start')); i++) await wait(page, 250)
+  if (logs) {
+    // started again now, the old container would write to the same data as the new one
+    const send = (path, data, method = 'POST') => page.request.fetch(BASE + path, { method, data })
+    const attempts = [
+      ...['start', 'restart', 'stop', 'remove'].map((action) => ['/api/control', { id: 'default::old1', action }]),
+      ['/api/control', { id: `default::${docker.state().containers.find((c) => c.Id === 'old1').Name.slice(1)}`, action: 'start' }],
+      ['/api/restart-policy', { id: 'default::old1', policy: 'always' }],
+      ['/api/resources', { id: 'default::old1', cpus: 1 }],
+      ['/api/containers/file', { id: 'default::old1', root: '/', path: 'x', content: 'x' }, 'PUT'],
+      ['/api/updates/check', {}],
+    ]
+    const before = docker.log.length
+    for (const a of attempts) {
+      const r = await send(...a)
+      check(`during an update: ${a[0]} ${a[1].action ?? ''} gets a 409 that says why`, r.status() === 409 && /being replaced|update is running/.test((await r.json()).statusMessage), `${r.status()} ${await r.text()}`)
+    }
+    check('during an update: none of that reached the old container', !docker.log.slice(before).some((l) => l.includes('old1')), docker.log.slice(before).join(' | '))
+    await page.goto(`${BASE}/services/default::new1`, { waitUntil: 'load' })
+    check('during an update: the new container can still be stopped or restarted', await page.getByRole('button', { name: 'Restart', exact: true }).waitFor().then(() => page.getByRole('button', { name: 'Restart', exact: true }).isEnabled()))
+  }
+  docker.fail()
   const admin = await (await page.request.get(`${BASE}/api/ops/${opId}`)).text()
   if (logs) {
     const { tag, containers } = docker.state()
@@ -164,7 +196,7 @@ for (const logs of [true, false]) {
     check('rollback: Docker could not restart the old one meanwhile', i(/^POST \/containers\/old1\/update/) >= 0 && i(/^POST \/containers\/old1\/update/) < i(/^POST \/containers\/new1\/start/), docker.log.join(' | '))
     check('rollback: the failed one was stopped before it was removed', i(/^POST \/containers\/new1\/stop/) >= 0 && i(/^POST \/containers\/new1\/stop/) < i(/^DELETE \/containers\/new1/))
     check('rollback: the image name means the old version again', tag === 'sha256:v1', tag)
-    check('rollback: reported, with the reason', /"ok":false/.test(admin) && /it keeps restarting \(exit code 3\) \(rolled back: the previous version is running again\)/.test(admin), admin.slice(-300))
+    check('rollback: reported, with the reason', /"ok":false/.test(admin) && /its health check fails \(rolled back: the previous version is running again\)/.test(admin), admin.slice(-300))
   }
   await ctx.clearCookies()
   check(`${when}: signed out, the operation is refused`, (await page.request.get(`${BASE}/api/ops/${opId}`)).status() === 401)
@@ -177,7 +209,27 @@ for (const logs of [true, false]) {
   docker.close()
 }
 
-// F) the Cloudflare account set by the environment: saving the page keeps the token
+// F) what can happen during a long download
+for (const [what, duringPull] of [
+  ['a download that fails halfway', () => 'write /var/lib/docker/tmp: no space left on device'],
+  ['an app stopped meanwhile, for a backup', (old) => { old.running = false }],
+]) {
+  const docker = fakeDocker(3260, { duringPull })
+  const { BASE, page, check, done } = await boot({ port: 3257, env: { HOMEPORT_DEMO: 'false', DOCKER_HOST: 'tcp://127.0.0.1:3260', HOMEPORT_PING: 'false', HOMEPORT_UPDATE_CHECK: 'false', HOMEPORT_ALLOW_STACKS: 'false' } })
+  const res = await page.request.post(BASE + '/api/updates/apply', { data: { id: 'default::old1' } })
+  const text = await res.text()
+  const { tag, containers } = docker.state()
+  const started = docker.log.filter((l) => /\/start$/.test(l))
+  if (what.startsWith('a download')) {
+    check(`${what}: reported, and the app was never touched`, res.status() === 502 && text.includes('no space left on device') && tag === 'sha256:v1' && containers.length === 1 && containers[0].running && !docker.log.some((l) => l.includes('/containers/')), `${res.status()} ${text.slice(0, 200)} ${docker.log.join(' | ')}`)
+  } else {
+    check(`${what}: updated, and neither version is started`, res.status() === 200 && containers.length === 1 && containers[0].Id === 'new1' && !containers[0].running && !started.length, `${res.status()} ${JSON.stringify(containers)} ${docker.log.join(' | ')}`)
+  }
+  await done()
+  docker.close()
+}
+
+// G) the Cloudflare account set by the environment: saving the page keeps the token
 {
   const { BASE, page, check, done, dataDir } = await boot({ port: 3256, env: { HOMEPORT_CLOUDFLARE_ACCOUNT_ID: 'c'.repeat(32) } })
   await page.request.post(BASE + '/api/settings', { data: { cloudflareAccountId: '', cloudflareApiToken: 'cf-secret-0123456789abcdef' } })

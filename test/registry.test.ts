@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { parseImageRef, digestMatches, pickDueChecks, isBareImageId, normalizeRegistry, authForImage, dockerConfigJson, mergeRegistryCredSecrets, changelogUrlFor, hasExplicitTag, pullInterruptedByPrune } from '../server/utils/registry-core.ts'
+import { parseImageRef, digestMatches, pickDueChecks, isBareImageId, normalizeRegistry, authForImage, dockerConfigJson, mergeRegistryCredSecrets, changelogUrlFor, hasExplicitTag, pullInterruptedByPrune, isLocalBuild, noteImagesInUse, type UpdateEntry } from '../server/utils/registry-core.ts'
 import { buildCreatePayload } from '../server/utils/recreate-core.ts'
 
 // ---- mergeRegistryCredSecrets (masked-token keep-existing on save) ----
@@ -222,4 +222,35 @@ test('pullInterruptedByPrune: recognises the containerd lease error, nothing els
   assert.equal(pullInterruptedByPrune('manifest unknown'), false)
   assert.equal(pullInterruptedByPrune('pull access denied for x, repository does not exist'), false)
   assert.equal(pullInterruptedByPrune('release v9 does not exist'), false) // "release" contains "lease"
+})
+
+test('isLocalBuild: only when Docker Hub says it has no such official image', () => {
+  const denied = { statusCode: 403, message: '(HTTP code 403) unexpected - errors:\ndenied: requested access to the resource is denied\nunauthorized: authentication required\n' }
+  assert.equal(isLocalBuild('mystack-web', denied), true)
+  assert.equal(isLocalBuild('my-own-caddy:1', denied), true)
+  // can be someone's private image, with a login that no longer works
+  assert.equal(isLocalBuild('me/app', denied), false)
+  assert.equal(isLocalBuild('ghcr.io/me/app', denied), false)
+  // wrong credentials, a socket proxy without DISTRIBUTION, an outage, a removed tag
+  assert.equal(isLocalBuild('nginx', { statusCode: 401, message: 'unauthorized: incorrect username or password' }), false)
+  assert.equal(isLocalBuild('nginx', { statusCode: 403, message: 'Request forbidden by administrative rules' }), false)
+  assert.equal(isLocalBuild('nginx', { statusCode: 500, message: 'connection refused' }), false)
+  assert.equal(isLocalBuild('nginx:gone', { statusCode: 404, message: 'manifest unknown' }), false)
+})
+
+test('noteImagesInUse: a stack that is down for a while keeps its waiting times', () => {
+  const DAY = 86_400_000
+  const entry = (): UpdateEntry => ({ status: 'update', checkedAt: 0, seenAt: 5, pendingSince: 5, notifiedDigest: 'sha256:a' })
+  const map: Record<string, UpdateEntry> = { 'h1|app': entry(), 'h1|db': entry(), 'h2|app': entry() }
+  noteImagesInUse(map, 'h1', new Set(['db']), DAY)
+  assert.equal(map['h1|app']!.goneAt, DAY)
+  assert.equal(map['h1|db']!.goneAt, undefined)
+  assert.equal(map['h2|app']!.goneAt, undefined) // another host
+  noteImagesInUse(map, 'h1', new Set(['db']), 2 * DAY)
+  assert.equal(map['h1|app']!.goneAt, DAY) // counted from the first time
+  noteImagesInUse(map, 'h1', new Set(['app']), 3 * DAY)
+  // back as it was, but the two days away don't count as waiting for an update
+  assert.deepEqual(map['h1|app'], { ...entry(), pendingSince: 5 + 2 * DAY })
+  noteImagesInUse(map, 'h1', new Set(['app']), 40 * DAY)
+  assert.deepEqual(Object.keys(map), ['h1|app', 'h2|app'])
 })

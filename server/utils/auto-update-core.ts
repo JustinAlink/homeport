@@ -10,7 +10,7 @@
 // severs that transport (the 2026-08-05 incident; see buildHelperPayload).
 
 import type { UpdateEntry } from './registry-core.ts'
-import { updateSignature, type Seen } from '../../shared/utils/auto-update.ts'
+import { isHeld, type Seen } from '../../shared/utils/auto-update.ts'
 
 export interface AutoCandidate {
   id: string
@@ -23,6 +23,7 @@ export interface AutoCandidate {
   digest: string
   /** known long enough (readyAt) */
   ready: boolean
+  running: boolean
 }
 
 export interface AutoPlan {
@@ -30,7 +31,7 @@ export interface AutoPlan {
   stacks: string[]
   /** Containers to update via direct pull + recreate. */
   directs: AutoCandidate[]
-  skipped: { name: string; reason: 'self' | 'self-project' | 'label-optout' | 'too-new' | 'unchecked' | 'rolled-back' }[]
+  skipped: { name: string; reason: 'self' | 'self-project' | 'label-optout' | 'too-new' | 'unchecked' | 'rolled-back' | 'stopped' }[]
 }
 
 /**
@@ -64,6 +65,8 @@ export function planAutoUpdate(opts: {
   rolledBack?: Record<string, string>
   /** projects with an image whose last check failed: a stack's pull takes that one too, however new it is */
   unchecked?: Set<string>
+  /** projects with nothing running: "up" would start them */
+  stoppedProjects?: Set<string>
 }): AutoPlan {
   const targets = new Set(opts.targets.map((t) => t.trim()).filter(Boolean))
   const plan: AutoPlan = { stacks: [], directs: [], skipped: [] }
@@ -86,8 +89,9 @@ export function planAutoUpdate(opts: {
       continue
     }
     if (c.project && opts.managedStacks.includes(c.project)) stackSet.add(c.project)
+    else if (!c.running) plan.skipped.push({ name: c.name, reason: 'stopped' })
     else if (!c.ready) plan.skipped.push({ name: c.name, reason: 'too-new' })
-    else if (opts.rolledBack?.[c.name] === updateSignature([c.digest])) plan.skipped.push({ name: c.name, reason: 'rolled-back' })
+    else if (isHeld(opts.rolledBack?.[c.name], [c.digest])) plan.skipped.push({ name: c.name, reason: 'rolled-back' })
     else plan.directs.push(c)
   }
 
@@ -95,9 +99,10 @@ export function planAutoUpdate(opts: {
   // (the ones that didn't opt in too).
   for (const stack of [...stackSet].sort()) {
     const pending = opts.candidates.filter((c) => c.project === stack)
-    if (pending.some((c) => !c.ready)) plan.skipped.push({ name: `stack ${stack}`, reason: 'too-new' })
+    if (opts.stoppedProjects?.has(stack)) plan.skipped.push({ name: `stack ${stack}`, reason: 'stopped' })
+    else if (pending.some((c) => !c.ready)) plan.skipped.push({ name: `stack ${stack}`, reason: 'too-new' })
     else if (opts.unchecked?.has(stack)) plan.skipped.push({ name: `stack ${stack}`, reason: 'unchecked' })
-    else if (opts.rolledBack?.[`stack:${stack}`] === updateSignature(pending.map((c) => c.digest))) plan.skipped.push({ name: `stack ${stack}`, reason: 'rolled-back' })
+    else if (isHeld(opts.rolledBack?.[`stack:${stack}`], pending.map((c) => c.digest))) plan.skipped.push({ name: `stack ${stack}`, reason: 'rolled-back' })
     else plan.stacks.push(stack)
   }
   return plan

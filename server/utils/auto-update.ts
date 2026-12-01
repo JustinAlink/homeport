@@ -1,5 +1,3 @@
-import { readFileSync, writeFileSync, mkdirSync } from 'node:fs'
-import { join, dirname } from 'node:path'
 import { hostname } from 'node:os'
 import { getConfig } from './config'
 import { getHosts } from './hosts'
@@ -8,7 +6,9 @@ import { getUpdateMap, runUpdateSweep, applyUpdate, registryDigest } from './upd
 import { listStackDirs, updateStack } from './stacks'
 import { dispatch } from './alerts'
 import { dayKey, isAutoUpdateDue, planAutoUpdate } from './auto-update-core'
-import { readyAt, updateSignature } from '../../shared/utils/auto-update.ts'
+import { loadState, rolledBackUpdates, saveState } from './auto-update-state'
+import { readyAt } from '../../shared/utils/auto-update.ts'
+import { outsideText } from './outside-text-core'
 import { selfIdPrefix } from './self-update-core'
 import { guard } from './guard'
 import { log } from './log'
@@ -21,51 +21,9 @@ import { log } from './log'
 // wait a few days first, and one that was rolled back waits for the next image.
 // Results are pushed through the alert channels and land in the alert log.
 
-const stateFile = () => join(process.env.HOMEPORT_DATA_DIR || '/data', 'auto-update.json')
-
-interface AutoState {
-  lastDay?: string
-  /** host id → container name or `stack:<name>` → the update that was rolled back (updateSignature) */
-  rolledBack?: Record<string, Record<string, string>>
-}
-
-let state: AutoState | null = null // also what counts when the state file isn't writable
-
-function loadState(): AutoState {
-  if (!state) {
-    try {
-      state = JSON.parse(readFileSync(stateFile(), 'utf8')) as AutoState
-    } catch {
-      state = {}
-    }
-  }
-  return state
-}
-
-function saveState() {
-  try {
-    mkdirSync(dirname(stateFile()), { recursive: true })
-    writeFileSync(stateFile(), JSON.stringify(loadState()))
-  } catch {
-    // read-only data dir: the copy in memory still counts until a restart
-  }
-}
-
-/** Rolled-back updates by host, for the Updates page. */
-export const rolledBackUpdates = () => loadState().rolledBack ?? {}
-
-/** Remember (or, after a success, forget) the update that was rolled back. */
-function holdUpdate(hostId: string, name: string, signature: string | null) {
-  const all = (loadState().rolledBack ??= {})
-  const host = (all[hostId] ??= {})
-  if (signature) host[name] = signature
-  else delete host[name]
-  saveState()
-}
-
 async function notify(name: string, host: string, ok: boolean, error: string) {
   try {
-    await dispatch({ id: `auto|${host}|${name}`, name, host, kind: 'updated', from: 'auto-update', to: ok ? '' : error, at: Date.now() })
+    await dispatch({ id: `auto|${host}|${name}`, name, host, kind: 'updated', from: 'auto-update', to: ok ? '' : outsideText([error]), at: Date.now() })
   } catch {
     // notification failure never blocks the update run
   }
@@ -99,11 +57,12 @@ export const maybeAutoUpdate = guard(async () => {
       log.warn('auto-update', `skipping host "${host.name}" — could not list containers`, e)
       continue
     }
+    const isRunning = (c: { state: string }) => c.state === 'running' || c.state === 'restarting'
     const candidates = containers.flatMap((c) => {
       const e = map[`${host.id}|${c.image}`]
       if (e?.status !== 'update') return []
       const ready = readyAt(e, cfg.autoUpdateMinAgeDays, now.getTime()) <= now.getTime()
-      return [{ id: c.id, name: c.name, image: e.ref ?? c.image, project: c.project, labels: c.labels, digest: e.remoteDigest ?? '', ready }]
+      return [{ id: c.id, name: c.name, image: e.ref ?? c.image, project: c.project, labels: c.labels, digest: e.remoteDigest ?? '', ready, running: isRunning(c) }]
     })
 
     const self = selfIdPrefix(hostname()) // inside a container, hostname = own short container id
@@ -115,6 +74,7 @@ export const maybeAutoUpdate = guard(async () => {
       // from ALL containers, not the candidates: homeport itself may have no update today
       selfProject: self ? (containers.find((c) => c.id.startsWith(self))?.project ?? null) : null,
       rolledBack: rolledBackUpdates()[host.id],
+      stoppedProjects: new Set(containers.map((c) => c.project ?? '').filter((p) => p && !containers.some((c) => c.project === p && isRunning(c)))),
       unchecked: new Set(
         cfg.autoUpdateMinAgeDays
           ? containers.flatMap((c) => {
@@ -139,6 +99,8 @@ export const maybeAutoUpdate = guard(async () => {
         log.info('auto-update', `skipped "${s.name}" on ${host.name}: the new image waits ${cfg.autoUpdateMinAgeDays} days first`)
       } else if (s.reason === 'unchecked') {
         log.warn('auto-update', `skipped "${s.name}" on ${host.name}: one of its images could not be checked, so how new it is isn't known`)
+      } else if (s.reason === 'stopped') {
+        log.info('auto-update', `skipped "${s.name}" on ${host.name}: it is stopped, and an update would start it`)
       } else if (s.reason === 'rolled-back') {
         log.info('auto-update', `skipped "${s.name}" on ${host.name}: this image was rolled back before, waiting for a newer one`)
       }
@@ -152,11 +114,8 @@ export const maybeAutoUpdate = guard(async () => {
         changedNote(`stack ${stack}`)
         continue
       }
-      const signature = updateSignature(pending.map((c) => c.digest))
       try {
-        const r = await updateStack(stack, (l) => lines.push(l))
-        ok = r.ok
-        if (ok || r.rolledBack !== undefined) holdUpdate(host.id, `stack:${stack}`, ok ? null : signature)
+        ok = (await updateStack(stack, (l) => lines.push(l))).ok
       } catch (e: any) {
         lines.push(e?.message || String(e))
       }
@@ -172,11 +131,9 @@ export const maybeAutoUpdate = guard(async () => {
       }
       try {
         await applyUpdate(host, c.id)
-        holdUpdate(host.id, c.name, null)
         log.info('auto-update', `updated "${c.name}" on ${host.name}`)
         await notify(c.name, host.name, true, '')
       } catch (e: any) {
-        if (e?.rolledBack !== undefined) holdUpdate(host.id, c.name, updateSignature([c.digest]))
         log.error('auto-update', `"${c.name}" on ${host.name} failed`, e)
         await notify(c.name, host.name, false, e?.message || 'update failed')
       }

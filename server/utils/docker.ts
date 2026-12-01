@@ -141,7 +141,36 @@ function mapContainer(c: Docker.ContainerInfo): RawContainer {
  * works. Minutes can pass, and listed they would look like an app that went
  * down: a false alert and an extra card on the dashboard.
  */
-export const beingReplaced = new Set<string>()
+const beingReplaced = new Set<string>()
+const acting: string[] = [] // ids with an action in progress, one entry per action
+
+/**
+ * Change a container, unless an update is replacing it: started beside the new
+ * one, both would write to the same data. Goes by the real id, as a name or a
+ * short id reaches the same container.
+ */
+export async function actOnContainer<T>(host: HostConfig, id: string, action: (container: Docker.Container) => Promise<T>): Promise<T> {
+  const container = getDockerFor(host).getContainer(id)
+  const { Id } = await container.inspect(oneShot())
+  if (beingReplaced.has(Id)) {
+    throw createError({ statusCode: 409, statusMessage: 'This container is being replaced by its new version. Try again when the update is done.' })
+  }
+  acting.push(Id)
+  try {
+    return await action(container)
+  } finally {
+    acting.splice(acting.indexOf(Id), 1)
+  }
+}
+
+/** False while an action on it runs: a restart that began before the update would start it again. */
+export function startReplacing(id: string): boolean {
+  if (acting.includes(id)) return false
+  beingReplaced.add(id)
+  return true
+}
+
+export const doneReplacing = (id: string) => void beingReplaced.delete(id)
 
 export async function listContainersFor(host: HostConfig): Promise<RawContainer[]> {
   const list = await getDockerFor(host).listContainers({ all: true, ...oneShot() })
@@ -190,11 +219,12 @@ export async function controlContainerFor(
   action: 'start' | 'stop' | 'restart' | 'remove',
   opts?: { volumes?: boolean },
 ): Promise<void> {
-  const container = getDockerFor(host).getContainer(id)
-  if (action === 'start') await container.start()
-  else if (action === 'restart') await container.restart()
-  else if (action === 'remove') await container.remove({ force: true, v: !!opts?.volumes })
-  else await container.stop()
+  await actOnContainer(host, id, async (container) => {
+    if (action === 'start') await container.start()
+    else if (action === 'restart') await container.restart()
+    else if (action === 'remove') await container.remove({ force: true, v: !!opts?.volumes })
+    else await container.stop()
+  })
 }
 
 export async function getEventStreamFor(host: HostConfig): Promise<NodeJS.ReadableStream> {

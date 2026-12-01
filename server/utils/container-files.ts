@@ -1,6 +1,6 @@
 import tarStream, { type Header as TarHeader } from 'tar-stream'
 import { getHosts } from './hosts'
-import { getDockerFor } from './docker'
+import { actOnContainer, getDockerFor } from './docker'
 import { splitServiceId } from './service-id'
 import { MAX_EDIT_BYTES, type FileEntry } from './files-core'
 import { baseName, parentPath, listingFromTarEntries, writeHeaderFor, type TarEntryHeader, type WriteHeader } from './container-files-core'
@@ -17,11 +17,16 @@ import { baseName, parentPath, listingFromTarEntries, writeHeaderFor, type TarEn
 const LIST_MAX_ENTRIES = 5000
 const LIST_BYTE_BUDGET = 16 * 1024 * 1024
 
-function containerFor(id: string) {
+function targetOf(id: string) {
   const { hostId, containerId } = splitServiceId(id)
   const host = getHosts().find((h) => h.id === hostId)
   if (!host) throw new Error('unknown host')
   if (!containerId) throw new Error('invalid container id')
+  return { host, containerId }
+}
+
+function containerFor(id: string) {
+  const { host, containerId } = targetOf(id)
   return getDockerFor(host).getContainer(containerId)
 }
 
@@ -186,8 +191,10 @@ async function currentHeader(container: ReturnType<typeof containerFor>, path: s
 
 /** Write (create or overwrite) a file inside a container at an absolute path. */
 export async function writeContainerFile(id: string, path: string, content: Buffer): Promise<void> {
-  const container = containerFor(id)
-  const header = writeHeaderFor(await currentHeader(container, path))
-  const tar = await packOneFile(baseName(path), content, header)
-  await container.putArchive(tar, { path: parentPath(path) })
+  const { host, containerId } = targetOf(id)
+  await actOnContainer(host, containerId, async (container) => {
+    const header = writeHeaderFor(await currentHeader(container, path))
+    const tar = await packOneFile(baseName(path), content, header)
+    await container.putArchive(tar, { path: parentPath(path) })
+  })
 }

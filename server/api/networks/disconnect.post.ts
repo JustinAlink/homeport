@@ -23,7 +23,7 @@ export default defineEventHandler(async (event) => {
     if (!host) throw new Error('unknown host')
     await disconnectContainerFor(host, network, containerId)
   } catch (e: any) {
-    throw createError({ statusCode: 400, statusMessage: e?.message || 'could not detach the container' })
+    throw createError({ statusCode: e?.statusCode === 409 ? 409 : 400, statusMessage: e?.message || 'could not detach the container' })
   }
   return { ok: true }
 })

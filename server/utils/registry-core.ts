@@ -224,6 +224,38 @@ export interface UpdateEntry {
    * container runs an image that no longer has a name. Checked as this name.
    */
   ref?: string
+  /** No container uses the image since then: hidden, but remembered for a while. */
+  goneAt?: number
+}
+
+const GONE_KEEP_MS = 30 * 86_400_000
+
+/**
+ * Hide the entries of images no container on this host uses any more, and drop
+ * them after a month. Not at once: a stack that is down for its nightly backup
+ * would restart its waiting times, and be announced again, every day.
+ */
+export function noteImagesInUse(map: Record<string, UpdateEntry>, hostId: string, inUse: Set<string>, now: number) {
+  for (const [key, entry] of Object.entries(map)) {
+    if (!key.startsWith(`${hostId}|`)) continue
+    if (inUse.has(key.slice(hostId.length + 1))) {
+      // the time away doesn't count, or a brand-new image could skip its wait
+      if (entry.goneAt && entry.pendingSince) entry.pendingSince += now - entry.goneAt
+      delete entry.goneAt
+    } else if (!entry.goneAt) entry.goneAt = now
+    else if (now - entry.goneAt > GONE_KEEP_MS) delete map[key]
+  }
+}
+
+/**
+ * Was this image built here? Docker gives its own builds a digest too, so only
+ * asking the registry tells. Docker Hub refuses names it doesn't have, and the
+ * ones without an owner ("stack-web") are its official images, which are never
+ * private. Wrong credentials and outages give other errors.
+ */
+export function isLocalBuild(image: string, error: { statusCode?: number; message?: string } | undefined): boolean {
+  const { registry, repo } = parseImageRef(image)
+  return registry === 'docker.io' && repo.startsWith('library/') && error?.statusCode === 403 && /denied: requested access/.test(error.message ?? '')
 }
 
 /**

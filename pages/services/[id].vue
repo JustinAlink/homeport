@@ -32,16 +32,16 @@
         ><Icon name="external" /> Open</a>
         <template v-if="caps.control && service.kind === 'container'">
           <div v-if="isUp" class="btn-group">
-            <button :disabled="!!busy" class="btn" @click="control('restart')">
+            <button :disabled="!!busy || applying" class="btn" @click="control('restart')">
               <Icon name="refresh" :class="busy === 'restart' ? 'animate-spin' : ''" />
               {{ busy === 'restart' ? 'Restarting…' : 'Restart' }}
             </button>
-            <button :disabled="!!busy" class="btn hover:!border-red-500/40 hover:!bg-red-500/10 hover:!text-red-300" @click="control('stop')">
+            <button :disabled="!!busy || applying" class="btn hover:!border-red-500/40 hover:!bg-red-500/10 hover:!text-red-300" @click="control('stop')">
               <Icon name="square" />
               {{ busy === 'stop' ? 'Stopping…' : 'Stop' }}
             </button>
           </div>
-          <button v-else :disabled="!!busy" class="btn btn-primary" @click="control('start')">
+          <button v-else :disabled="!!busy || applying" class="btn btn-primary" @click="control('start')">
             <Icon name="play" />
             {{ busy === 'start' ? 'Starting…' : 'Start' }}
           </button>

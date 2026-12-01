@@ -10,5 +10,8 @@ export default defineEventHandler(async () => {
     throw createError({ statusCode: 403, statusMessage: 'Update checks are disabled (HOMEPORT_UPDATE_CHECK=true to enable).' })
   }
   const ran = await runUpdateSweep(true)
+  if (ran === false) {
+    throw createError({ statusCode: 409, statusMessage: 'An update is running, so not every image could be checked. Check again when it is done.' })
+  }
   return { ok: ran !== null, entries: getUpdateMap() } // null = a sweep was already running
 })

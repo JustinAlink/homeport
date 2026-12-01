@@ -24,7 +24,7 @@ import { alertReason } from './alert-why'
 import { pingAll } from './ping'
 import { proxyForDomains } from './ping-core'
 import { readDisks } from './disk'
-import { diskLow } from './disk-core'
+import { diskLevel } from './disk-core'
 import { formatBytes } from '../../shared/utils/bytes.ts'
 import { getHosts } from './hosts'
 import { getNotifiers, type AlertEvent } from './notifiers'
@@ -390,7 +390,7 @@ export async function evaluateDiskAlerts(snap: Snapshot): Promise<void> {
   const cfg = getConfig()
   if (!cfg.alertsEnabled || !cfg.alertDisk) return
   const state = loadState()
-  const host = getHosts()[0]?.name
+  const limit = cfg.alertDiskPercent
   const silenced = !!silenceFor(null, snap.at)
   const rule = {
     debounceSamples: cfg.alertDebounceSamples,
@@ -404,16 +404,25 @@ export async function evaluateDiskAlerts(snap: Snapshot): Promise<void> {
       state[key] = silencedState(state[key], emptyAlertState())
       continue
     }
-    const cur = state[key] ?? emptyAlertState()
-    const low = diskLow(d.percent, cfg.alertDiskPercent, cur.firing)
-    const event = { id: key, name: d.name, host, from: `${cfg.alertDiskPercent}%`, to: `${d.percent}% full, ${formatBytes(d.free)} free`, at: snap.at }
+    let cur = state[key] ?? emptyAlertState()
+    // an alert for another limit says nothing about a disk that is under the new one
+    if (cur.firing && cur.limit !== undefined && cur.limit !== limit && d.percent < limit) cur = emptyAlertState()
+    const level = diskLevel(d.percent, limit, cur.firing)
+    if (level === 'hold') {
+      state[key] = { ...cur, limit }
+      continue
+    }
+    const low = level === 'low'
+    // not getHosts()[0], which can be another machine; the data disk's name says it already
+    const host = d.id === 'main' ? "homeport's machine" : undefined
+    const event = { id: key, name: d.name, host, from: `${limit}%`, to: `${d.percent}% full, ${formatBytes(d.free)} free`, at: snap.at }
     if (cur.heldOpen && !low) {
       state[key] = emptyAlertState()
       if (rule.transitions.recovered) events.push({ ...event, kind: 'disk-ok' })
       continue
     }
     const { state: nextState, emit } = reduceAlertState(cur, low ? 'down' : null, rule, snap.at)
-    state[key] = cur.heldOpen && !emit ? { ...nextState, heldOpen: true } : nextState
+    state[key] = { ...nextState, limit, ...(cur.heldOpen && !emit ? { heldOpen: true } : {}) }
     if (emit) events.push({ ...event, kind: emit === 'recovered' ? 'disk-ok' : 'disk-low' })
   }
   if (!events.length) return persist()

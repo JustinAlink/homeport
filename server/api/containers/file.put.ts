@@ -39,7 +39,7 @@ export default defineEventHandler(async (event) => {
     const hint = /403|forbidden|method not allowed|405/i.test(msg)
       ? ' — your Docker access blocks writing files into containers (a socket proxy without PUT on /containers/*/archive)'
       : ''
-    throw createError({ statusCode: 400, statusMessage: msg + hint })
+    throw createError({ statusCode: e?.statusCode === 409 ? 409 : 400, statusMessage: msg + hint })
   }
   return { ok: true, path: rel }
 })

@@ -1,5 +1,5 @@
 import type { HostConfig } from './hosts'
-import { getDockerFor, oneShot } from './docker'
+import { actOnContainer, getDockerFor, oneShot } from './docker'
 import { BUILTIN_NETWORKS, parseCidr, findSubnetConflicts, safeNetworkName, type NetworkInfo } from './networks-core'
 
 // Docker network listing/removal/creation and container attach/detach — used
@@ -70,7 +70,7 @@ export async function createNetworkFor(host: HostConfig, input: { name: string; 
 export async function connectContainerFor(host: HostConfig, network: string, containerId: string): Promise<void> {
   const net = (await listNetworksFor(host)).find((n) => n.name === network)
   if (!net) throw new Error(`no network named "${network}"`)
-  await getDockerFor(host).getNetwork(net.id).connect({ Container: containerId })
+  await actOnContainer(host, containerId, () => getDockerFor(host).getNetwork(net.id).connect({ Container: containerId }))
 }
 
 /** Detach a container from a network. Refuses removing its LAST network. */
@@ -82,7 +82,7 @@ export async function disconnectContainerFor(host: HostConfig, network: string, 
   if (memberships.length <= 1) {
     throw new Error('that is the container\'s only network — attach it to another one first (a container with no network is unreachable)')
   }
-  await getDockerFor(host).getNetwork(net.id).disconnect({ Container: containerId, Force: false })
+  await actOnContainer(host, containerId, () => getDockerFor(host).getNetwork(net.id).disconnect({ Container: containerId, Force: false }))
 }
 
 /** Remove a network by name — refuses builtins and networks still referenced. */

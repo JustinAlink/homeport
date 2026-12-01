@@ -80,6 +80,8 @@ export interface AlertState {
   lastNotifiedAt: number
   /** A down alert went out before a silence reset this state: owed a "recovered" if it comes back. */
   heldOpen?: boolean
+  /** Disks: the limit this state goes by. */
+  limit?: number
 }
 
 export const emptyAlertState = (): AlertState => ({ consecutiveBad: 0, firing: false, firedAt: 0, lastNotifiedAt: 0 })

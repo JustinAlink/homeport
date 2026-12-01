@@ -1,5 +1,5 @@
 import { getHosts } from '../utils/hosts'
-import { getDockerFor, oneShot } from '../utils/docker'
+import { actOnContainer, oneShot } from '../utils/docker'
 import { getConfig } from '../utils/config'
 import { demoSetRestartPolicy } from '../utils/demo'
 
@@ -29,11 +29,11 @@ export default defineEventHandler(async (event) => {
   if (!host) throw createError({ statusCode: 404, statusMessage: 'Unknown host' })
 
   try {
-    await getDockerFor(host)
-      .getContainer(cid)
-      .update({ RestartPolicy: { Name: policy, MaximumRetryCount: policy === 'on-failure' ? 3 : 0 }, ...oneShot() })
+    await actOnContainer(host, cid, (c) =>
+      c.update({ RestartPolicy: { Name: policy, MaximumRetryCount: policy === 'on-failure' ? 3 : 0 }, ...oneShot() }),
+    )
     return { ok: true, policy }
   } catch (e: any) {
-    throw createError({ statusCode: 502, statusMessage: e?.message || 'update failed' })
+    throw createError({ statusCode: e?.statusCode === 409 ? 409 : 502, statusMessage: e?.message || 'update failed' })
   }
 })

@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { diskInfo, diskLow, distinctDisks } from '../server/utils/disk-core.ts'
+import { diskInfo, diskLevel, distinctDisks } from '../server/utils/disk-core.ts'
 import { planCleanup } from '../server/utils/cleanup-core.ts'
 import { pruneServiceStates } from '../server/utils/alerts-core.ts'
 import { eventText } from '../server/utils/notifiers/format.ts'
@@ -21,10 +21,12 @@ test('disk: one entry per disk, two disks of the same size stay apart', () => {
 })
 
 test('disk: alerts at the limit, recovers three points under it', () => {
-  assert.equal(diskLow(89, 90, false), false)
-  assert.equal(diskLow(90, 90, false), true)
-  assert.equal(diskLow(88, 90, true), true)
-  assert.equal(diskLow(86, 90, true), false)
+  assert.equal(diskLevel(89, 90, false), 'ok')
+  assert.equal(diskLevel(90, 90, false), 'low')
+  assert.equal(diskLevel(86, 90, true), 'ok')
+  // under the limit: the alert stays, without "88% full" reminders for a limit of 90%
+  assert.equal(diskLevel(88, 90, true), 'hold')
+  assert.equal(diskLevel(90, 90, true), 'low')
 })
 
 test('disk: the alert state survives the container clean-up (or it would alert every tick)', () => {
@@ -39,8 +41,8 @@ test('bytes: big disks read in TiB', () => {
 })
 
 test('disk: the alert text', () => {
-  const e = { id: 'disk:main', name: 'Main disk', host: 'nas', from: '90%', to: '92% full, 19.0 GiB free', at: 0 }
-  assert.equal(eventText({ ...e, kind: 'disk-low' }), '🟠 Main disk on nas is 92% full, 19.0 GiB free')
+  const e = { id: 'disk:main', name: 'Main disk', host: "homeport's machine", from: '90%', to: '92% full, 19.0 GiB free', at: 0 }
+  assert.equal(eventText({ ...e, kind: 'disk-low' }), '🟠 Main disk on homeport\'s machine is 92% full, 19.0 GiB free')
 })
 
 const DAY = 86_400_000

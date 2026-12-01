@@ -1,6 +1,6 @@
 import { getConfig } from '../utils/config'
 import { getUpdateMap } from '../utils/updates'
-import { rolledBackUpdates } from '../utils/auto-update'
+import { rolledBackUpdates } from '../utils/auto-update-state'
 import { demoRolledBack, demoUpdates } from '../utils/demo'
 
 // Current image-update statuses, keyed `${hostId}|${image}`, and the updates

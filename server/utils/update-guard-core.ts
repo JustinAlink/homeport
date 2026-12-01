@@ -7,6 +7,7 @@
 // than a few slow minutes.
 
 import { outsideText } from './outside-text-core.ts'
+import { parseImageRef } from './registry-core.ts'
 
 /** The parts of Docker's container State these rules read. */
 export interface ContainerState {
@@ -32,6 +33,10 @@ export const STABLE_MS = 30_000
 const NO_CHECK_BUDGET_MS = 120_000
 const MAX_BUDGET_MS = 600_000
 const MAX_RESTARTS = 5
+/** Restarts don't count against an app before this. */
+export const LOOP_MS = 60_000
+/** When apps are checked together, how long one that may recover gets after the last other one works. */
+export const SETTLE_MS = 60_000
 
 /** How long to wait: as long as Docker itself needs to call it unhealthy, at most ten minutes. */
 export function waitBudgetMs(check: HealthSettings | null | undefined): number {
@@ -60,33 +65,69 @@ export function workedBefore(s: ContainerState): boolean {
   return !!s.Running && !s.Restarting && healthOf(s) !== 'unhealthy'
 }
 
-export type Verdict = { kind: 'fine'; detail: string } | { kind: 'wait' } | { kind: 'bad'; detail: string }
+export type Verdict =
+  | { kind: 'fine'; detail: string }
+  | { kind: 'wait' }
+  /** mayRecover: Docker is still trying, e.g. an app that exits until its database is ready */
+  | { kind: 'bad'; detail: string; mayRecover: boolean }
 
-export function judge(
-  /** lastExit: why it last stopped, as Docker resets the exit code once it runs again */
-  c: { state: ContainerState; restarts: number; restartPolicy: string; lastExit?: string },
+export interface Watched {
+  state: ContainerState
+  restarts: number
+  restartPolicy: string
+  /** on-failure's limit, 0 = none */
+  maxRetries?: number
+  /** why it last stopped, as Docker resets the exit code once it runs again */
+  lastExit?: string
+}
+
+export interface Timing {
   /** how long it has been up without a restart, by homeport's own clock (another host's may differ) */
-  upForMs: number,
-  outOfTime: boolean,
-): Verdict {
-  const s = c.state
-  const health = healthOf(s)
-  const up = !!s.Running && !s.Restarting
-  const why = up ? c.lastExit : exitText(s)
-  const loop = `it keeps restarting${why ? ` (${why})` : ''}`
+  upForMs: number
+  /** since the check began */
+  elapsedMs: number
+  outOfTime: boolean
+  /** it was also stopped, and not restarting, at the previous look */
+  stillStopped: boolean
+}
 
-  if (health === 'unhealthy') return { kind: 'bad', detail: 'its health check fails' }
-  if (c.restarts >= MAX_RESTARTS) return { kind: 'bad', detail: loop }
-  if (!up && !s.Restarting) {
-    const dockerRestartsIt = c.restartPolicy === 'always' || c.restartPolicy === 'unless-stopped' || (c.restartPolicy === 'on-failure' && s.ExitCode !== 0)
-    // a job that runs once and exits cleanly has done its work
-    if (!dockerRestartsIt) return s.ExitCode === 0 ? { kind: 'fine', detail: 'ran and finished' } : { kind: 'bad', detail: `it stopped (${exitText(s)})` }
+export function judge(c: Watched, t: Timing): Verdict {
+  const s = c.state
+  const up = !!s.Running && !s.Restarting
+  const stopped = !s.Running && !s.Restarting
+  const steady = up && t.upForMs >= STABLE_MS
+  const health = healthOf(s)
+  const why = up ? c.lastExit : exitText(s)
+  const bad = (detail: string, mayRecover = false): Verdict => ({ kind: 'bad', detail, mayRecover })
+
+  if (stopped && s.StartedAt?.startsWith('0001-')) return bad('it never started')
+  if (stopped) {
+    const gaveUp = c.restartPolicy === 'on-failure' && !!c.maxRetries && c.restarts >= c.maxRetries
+    const dockerRestartsIt = c.restartPolicy === 'always' || c.restartPolicy === 'unless-stopped' || (c.restartPolicy === 'on-failure' && s.ExitCode !== 0 && !gaveUp)
+    // It worked before the update, so ending is a failure, also with exit code 0:
+    // an app that prints its usage and quits does that.
+    if (!dockerRestartsIt || s.Error) return bad(`it stopped (${exitText(s)})`)
+    // Docker would have restarted it, so someone stopped it (a person, a backup).
+    // Two looks, as a crash also shows as stopped for a moment.
+    if (t.stillStopped) return { kind: 'fine', detail: 'not checked: it was stopped meanwhile' }
+    return { kind: 'wait' }
   }
   if (up && health === 'healthy') return { kind: 'fine', detail: 'healthy' }
-  if (up && !health && upForMs >= STABLE_MS) return { kind: 'fine', detail: `stayed up for ${STABLE_MS / 1000} seconds` }
-  if (!outOfTime) return { kind: 'wait' }
-  if (up && c.restarts === 0) return { kind: 'fine', detail: 'still starting, left running' }
-  return { kind: 'bad', detail: loop }
+  if (steady && !health) return { kind: 'fine', detail: `stayed up for ${STABLE_MS / 1000} seconds` }
+  // Only while it is up: Docker also says "unhealthy" between two restarts.
+  if (up && health === 'unhealthy') return bad('its health check fails', true)
+  // Not at once: an app that needs its database exits until that is ready.
+  if (!steady && c.restarts >= MAX_RESTARTS && t.elapsedMs >= LOOP_MS) return bad(`it keeps restarting${why ? ` (${why})` : ''}`, true)
+  if (!t.outOfTime) return { kind: 'wait' }
+  // One early restart doesn't make a long start a failure: it may be migrating its data.
+  if (steady || (up && c.restarts === 0)) return { kind: 'fine', detail: 'still starting, left running' }
+  return bad(`it keeps restarting${why ? ` (${why})` : ''}`, true)
+}
+
+/** An image name in full, as one name can be written in several ways. */
+export function fullName(image: string): string {
+  const { registry, repo, tag } = parseImageRef(image)
+  return `${registry}/${repo}:${tag}`
 }
 
 /** An image name split for `docker tag`, or null when it can't be re-tagged (pinned to a digest, or a bare id). */

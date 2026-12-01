@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { isAutoUpdateDue, planAutoUpdate, seenTimes, type AutoCandidate } from '../server/utils/auto-update-core.ts'
-import { readyAt, updateSignature } from '../shared/utils/auto-update.ts'
+import { isHeld, readyAt, updateSignature } from '../shared/utils/auto-update.ts'
 
 const c = (over: Partial<AutoCandidate>): AutoCandidate => ({
   id: 'abcdef123456',
@@ -11,6 +11,7 @@ const c = (over: Partial<AutoCandidate>): AutoCandidate => ({
   labels: {},
   digest: 'sha256:new',
   ready: true,
+  running: true,
   ...over,
 })
 
@@ -134,6 +135,23 @@ test('plan: a stack with an image that could not be checked waits (its pull woul
   assert.deepEqual(p.directs.map((d) => d.name), ['solo']) // updated on its own: nothing else comes along
 })
 
+test('plan: nothing that is stopped is updated, as that would start it', () => {
+  const p = planAutoUpdate({
+    // the first is what an update leaves behind when homeport restarts halfway: the
+    // previous version, with the labels that opted it in
+    candidates: [
+      c({ name: 'db-old-1764590000000', running: false, labels: { 'hub.autoupdate': 'true' } }),
+      c({ name: 'x', project: 'off', running: false }),
+      c({ name: 'job', project: 'blog', running: false }),
+    ],
+    targets: ['off', 'blog'],
+    managedStacks: ['off', 'blog'],
+    stoppedProjects: new Set(['off']),
+  })
+  assert.deepEqual([p.stacks, p.directs], [['blog'], []]) // a finished job doesn't make its stack stopped
+  assert.deepEqual(p.skipped, [{ name: 'db-old-1764590000000', reason: 'stopped' }, { name: 'stack off', reason: 'stopped' }])
+})
+
 test('plan: a rolled-back update is skipped until any newer image', () => {
   const opts = { targets: ['web', 'media'], managedStacks: ['media'], rolledBack: { web: 'sha256:bad', 'stack:media': 'sha256:a,sha256:b' } }
   const held = planAutoUpdate({
@@ -146,6 +164,17 @@ test('plan: a rolled-back update is skipped until any newer image', () => {
     candidates: [c({ name: 'web', digest: 'sha256:fixed' }), c({ name: 'x', project: 'media', digest: 'sha256:fixed' }), c({ name: 'y', project: 'media', digest: 'sha256:a' })],
   })
   assert.deepEqual([newer.stacks, newer.directs.map((d) => d.name)], [['media'], ['web']])
+})
+
+test('held: also when other images came in since, until one of the rolled-back ones is newer', () => {
+  const rolledBack = updateSignature(['sha256:a', 'sha256:b'])
+  assert.equal(isHeld(rolledBack, ['sha256:b', 'sha256:a']), true)
+  assert.equal(isHeld(rolledBack, ['sha256:a', 'sha256:b', 'sha256:other']), true)
+  assert.equal(isHeld(rolledBack, ['sha256:a2', 'sha256:b']), false)
+  assert.equal(isHeld(undefined, ['sha256:a']), false)
+  assert.equal(isHeld('', []), false)
+  const none: Record<string, string> = {}
+  assert.equal(isHeld(none['constructor'], ['sha256:a']), false) // a container of that name ended the day's run
 })
 
 test('signature: order and repeats do not matter', () => {

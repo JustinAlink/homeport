@@ -77,7 +77,7 @@
             </div>
           </div>
 
-          <p v-if="g.managed && autoNote(g.services, `stack:${g.project}`)" class="border-b border-white/[0.06] px-4 py-2 text-xs text-slate-400 sm:px-5">
+          <p v-if="g.whole && autoNote(g.services, `stack:${g.project}`)" class="border-b border-white/[0.06] px-4 py-2 text-xs text-slate-400 sm:px-5">
             {{ autoNote(g.services, `stack:${g.project}`) }}
           </p>
           <div class="row-list">
@@ -97,7 +97,7 @@
                   class="mt-0.5 block break-words text-[11.5px]"
                   :class="RESULT_TONE[rowNote[rowKey(s)].tone]"
                 >{{ rowNote[rowKey(s)].text }}</span>
-                <span v-else-if="!g.managed && autoNote([s], s.name)" class="mt-0.5 block text-[11.5px] text-slate-400">{{ autoNote([s], s.name) }}</span>
+                <span v-else-if="!g.whole && autoNote([s], s.name)" class="mt-0.5 block text-[11.5px] text-slate-400">{{ autoNote([s], s.name) }}</span>
               </NuxtLink>
               <a
                 v-if="updates.changelogUrlFor(s)"
@@ -206,14 +206,18 @@ const { caps, load: loadCaps } = useCapabilities()
 
 // managed stack names (homeport has a compose file for these)
 const managedStacks = ref<Set<string>>(new Set())
+// the ones auto-update takes as a whole: in other folders it updates each container by itself
+const wholeStacks = ref<Set<string>>(new Set())
 async function loadStacks() {
   if (!caps.value.stacks) return
+  let stacks: { name: string; source?: string }[] = []
   try {
-    const r = await $fetch<{ stacks: { name: string }[] }>('/api/stacks')
-    managedStacks.value = new Set((r.stacks ?? []).map((s) => s.name))
+    stacks = (await $fetch<{ stacks: typeof stacks }>('/api/stacks')).stacks ?? []
   } catch {
-    managedStacks.value = new Set()
+    // shown as unmanaged
   }
+  managedStacks.value = new Set(stacks.map((s) => s.name))
+  wholeStacks.value = new Set(stacks.filter((s) => s.source === 'stacks').map((s) => s.name))
 }
 
 // a container's id changes when it is replaced, its name on its host doesn't
@@ -230,7 +234,7 @@ const updatable = computed(() => {
   return [...pending, ...held]
 })
 
-interface Group { key: string; label: string; project: string | null; managed: boolean; services: Service[] }
+interface Group { key: string; label: string; project: string | null; managed: boolean; whole: boolean; services: Service[] }
 const groups = computed<Group[]>(() => {
   const by = new Map<string, Service[]>()
   for (const s of updatable.value) {
@@ -245,6 +249,7 @@ const groups = computed<Group[]>(() => {
         label: project ?? 'Standalone containers',
         project,
         managed: !!project && managedStacks.value.has(project),
+        whole: !!project && wholeStacks.value.has(project),
         services,
       }
     })
@@ -303,7 +308,7 @@ const shownGroups = computed<Group[]>(() => {
   const live = new Set(groups.value.map((g) => g.key))
   const finished = Object.entries(results.value)
     .filter(([k]) => !live.has(k))
-    .map(([key, r]) => ({ key, label: r.label, project: r.project, managed: true, services: [] }))
+    .map(([key, r]) => ({ key, label: r.label, project: r.project, managed: true, whole: false, services: [] }))
   return [...groups.value, ...finished]
 })
 
@@ -413,17 +418,17 @@ async function loadAuto() {
   }
 }
 const isAuto = (name: string) => autoTargets.value.includes(name)
-/** Why auto-update leaves these alone for now. A managed stack is updated as a whole, so it counts as one. */
+/** Why auto-update leaves these alone for now. A stack it updates as a whole counts as one. */
 function autoNote(services: Service[], key: string): string {
   if (!autoEnabled.value || !services.some((s) => isAuto(s.name) || (s.project && isAuto(s.project)))) return ''
   const pending = services.flatMap((s) => updates.entryFor(s) ?? [])
   const held = updates.rolledBack.value[updates.hostKeyOf(services[0])]?.[key]
-  if (held && held === updateSignature(pending.map((e) => e.remoteDigest ?? ''))) {
+  if (isHeld(held, pending.map((e) => e.remoteDigest ?? ''))) {
     return 'Auto-update skips this: it was rolled back. Waiting for a newer image.'
   }
   const project = services[0].project
-  const managed = key.startsWith('stack:')
-  if (managed && autoMinAge.value && (svcData.value?.services ?? []).some((s) => s.kind === 'container' && s.project === project && (updates.entryFor(s)?.status ?? 'error') === 'error')) {
+  const whole = key.startsWith('stack:')
+  if (whole && autoMinAge.value && (svcData.value?.services ?? []).some((s) => s.kind === 'container' && s.project === project && (updates.entryFor(s)?.status ?? 'error') === 'error')) {
     return 'Auto-update waits: one of this stack’s images could not be checked'
   }
   const now = Date.now()

@@ -25,9 +25,11 @@ import { detectNetworkError, findSubnetConflicts, subnetsFromComposeConfig } fro
 import { dockerConfigJson, pullInterruptedByPrune, PRUNE_INTERRUPTED_HINT } from './registry-core'
 import { selfIdPrefix } from './self-update-core'
 import { createContainerLock, ContainerBusyError } from './container-lock-core'
-import { repoAndTag, workedBefore } from './update-guard-core'
-import { markUpdated } from './update-cache'
-import { duringUpdate, imageIdOf, lastLogLines, pointBack, waitUntilFine } from './update-guard'
+import { fullName, repoAndTag, workedBefore } from './update-guard-core'
+import { markUpdated, pendingDigest } from './update-cache'
+import { duringUpdate, imageIdOf, imageKeys, imageLock, lastLogLines, otherUsers, pointBack, stillMeansNew, waitUntilAllFine } from './update-guard'
+import { holdUpdate } from './auto-update-state'
+import { updateSignature } from '../../shared/utils/auto-update.ts'
 
 // Compose stacks come from three places, in resolution priority order:
 //   1. HOMEPORT_STACKS_DIR subdirs (dirname = project name) — homeport's own,
@@ -387,14 +389,32 @@ export function composeEnv(): NodeJS.ProcessEnv {
   return env
 }
 
+// compose can wait forever, e.g. for a job that keeps failing. Without a limit the
+// stack would stay locked, and with it the cleanup and the update checks.
+const COMPOSE_TIMEOUT_MS = 2 * 3_600_000
+const KILL_AFTER_MS = 10_000
+
 /** Spawn `docker compose -p <name> <args>` in the stack dir, streaming output lines. */
 export async function runCompose(
   name: string,
   args: string[],
   emit: (line: string) => void,
-): Promise<{ code: number }> {
+  timeoutMs = COMPOSE_TIMEOUT_MS,
+): Promise<{ code: number; timedOut?: boolean }> {
   const stack = await resolveStack(name)
   if (!stack) throw new Error('unknown stack')
+
+  // What a container's update leaves behind when homeport restarts halfway: its
+  // previous version, with the same labels and data. These would start it beside
+  // the new one, or remove the new one.
+  if (['up', 'restart', 'start'].includes(args[0]!)) {
+    const all = await getDockerFor(getHosts()[0]).listContainers({ all: true, ...oneShot() })
+    const left = all.filter((c) => c.Labels?.['com.docker.compose.project'] === stack.name).map((c) => (c.Names?.[0] || '').replace(/^\//, '')).filter((n) => /-old-\d{13}$/.test(n))
+    if (left.length) {
+      emit(`✗ ${left.join(', ')} is left over from an update that was cut off. Check whether the container without "-old-" in its name works, then remove the one you don't need`)
+      return { code: 1 }
+    }
+  }
 
   const env = composeEnv()
 
@@ -408,9 +428,38 @@ export async function runCompose(
       cwd: stack.dir,
       env,
       stdio: ['ignore', 'pipe', 'pipe'],
+      detached: true, // its own process group: the compose plugin is a child of the docker CLI
     })
     let buf = ''
+    let ended = false
+    const end = (result: { code: number; timedOut?: boolean }) => {
+      if (ended) return
+      ended = true
+      clearTimeout(timer)
+      if (buf.trim()) emit(buf.trimEnd())
+      resolve(result)
+    }
+    const kill = (signal: NodeJS.Signals) => {
+      try {
+        process.kill(-child.pid!, signal)
+      } catch {
+        // already gone
+      }
+    }
+    let timedOut = false
+    const timer = setTimeout(() => {
+      timedOut = true
+      emit(`✗ still not done after ${Math.round(timeoutMs / 60_000)} minutes, stopping it`)
+      kill('SIGTERM')
+      // compose can ignore that, and 'close' may never come
+      setTimeout(() => {
+        if (ended) return
+        kill('SIGKILL')
+        end({ code: 1, timedOut })
+      }, KILL_AFTER_MS)
+    }, timeoutMs)
     const onChunk = (chunk: Buffer) => {
+      if (ended) return
       buf += chunk.toString()
       const parts = buf.split('\n')
       buf = parts.pop() ?? ''
@@ -418,13 +467,11 @@ export async function runCompose(
     }
     child.stdout.on('data', onChunk)
     child.stderr.on('data', onChunk)
-    child.on('error', (e) =>
-      reject(new Error(e.message.includes('ENOENT') ? 'docker CLI not found in the homeport image/host' : e.message)),
-    )
-    child.on('close', (code) => {
-      if (buf.trim()) emit(buf.trimEnd())
-      resolve({ code: code ?? 1 })
+    child.on('error', (e) => {
+      clearTimeout(timer)
+      reject(new Error(e.message.includes('ENOENT') ? 'docker CLI not found in the homeport image/host' : e.message))
     })
+    child.on('close', (code) => end({ code: code ?? 1, timedOut }))
   })
 }
 
@@ -497,18 +544,27 @@ export function assertStackFree(name: string): void {
 }
 
 /** One compose command of an operation, with hints when it fails. */
-async function composeStep(name: string, args: string[], emit: (line: string) => void): Promise<boolean> {
+async function composeStep(name: string, args: string[], emit: (line: string) => void, timeoutMs?: number): Promise<'ok' | 'failed' | 'timed out'> {
   emit(`$ docker compose -p ${name} ${args.join(' ')}`)
   const lines: string[] = []
-  const { code } = await runCompose(name, args, (l) => {
-    lines.push(l)
-    emit(l)
-  })
-  if (code === 0) return true
+  const { code, timedOut } = await runCompose(
+    name,
+    args,
+    (l) => {
+      lines.push(l)
+      emit(l)
+    },
+    timeoutMs,
+  )
+  if (timedOut) {
+    emit('✗ stopped: it did not finish in time')
+    return 'timed out'
+  }
+  if (code === 0) return 'ok'
   emit(`✗ exited with code ${code}`)
   if (pullInterruptedByPrune(lines.join('\n'))) emit(`⚠ ${PRUNE_INTERRUPTED_HINT}`)
   await emitNetworkHints(name, lines.join('\n'), emit)
-  return false
+  return 'failed'
 }
 
 /** Run a stack operation (up/down/restart/pull) as a streamed op. */
@@ -516,7 +572,7 @@ export async function runStackOp(name: string, op: StackOp, emit: (line: string)
   if (op === 'pull') return (await updateStack(name, emit)).ok
   return stackLock.run([stackKey(name)], `"${op}"`, async () => {
     for (const args of composeArgs(op)) {
-      if (!(await composeStep(name, args, emit))) return false
+      if ((await composeStep(name, args, emit)) !== 'ok') return false
     }
     emit('✓ done')
     return true
@@ -528,6 +584,10 @@ interface StackContainer {
   service: string
   image: string
   imageId: string
+  /** the image as Docker lists it, which is how the update checks know it */
+  listedImage: string
+  running: boolean
+  neverStarted: boolean
   worked: boolean
 }
 
@@ -535,101 +595,246 @@ async function stackContainers(name: string): Promise<StackContainer[]> {
   const host = getHosts()[0]
   const docker = getDockerFor(host)
   const list = (await listContainersFor(host)).filter((c) => c.project === name && c.service && c.labels['com.docker.compose.oneoff'] !== 'True')
-  return Promise.all(
+  const found = await Promise.all(
     list.map(async (c) => {
-      const info: any = await (docker.getContainer(c.id).inspect as any)(oneShot())
-      return { id: c.id, service: c.service!, image: info.Config?.Image || '', imageId: info.Image, worked: workedBefore(info.State ?? {}) }
+      let info: any
+      try {
+        info = await (docker.getContainer(c.id).inspect as any)(oneShot())
+      } catch (e: any) {
+        if (e?.statusCode === 404) return [] // gone since the listing
+        throw e
+      }
+      const state = info.State ?? {}
+      return [{
+        id: c.id,
+        service: c.service!,
+        image: info.Config?.Image || '',
+        imageId: info.Image,
+        listedImage: c.image,
+        running: !!state.Running,
+        neverStarted: !state.Running && !!state.StartedAt?.startsWith('0001-'),
+        worked: workedBefore(state),
+      }]
     }),
   )
+  return found.flat()
+}
+
+interface MovedName {
+  image: string
+  newId: string
+  /** what it meant before the download, null for nothing */
+  beforePull: string | null
+  /** what it meant for this stack before, null when its containers disagree */
+  oldId: string | null
+  /** the containers an update replaces */
+  stale: StackContainer[]
+}
+
+/** The containers per image name. An image pinned to a digest has no name to move. */
+const byName = (containers: StackContainer[]) => Map.groupBy(containers.filter((c) => repoAndTag(c.image)), (c) => fullName(c.image))
+
+/** Image names that now mean something else than what a container of the stack runs. */
+async function movedNames(before: StackContainer[], meant: Map<string, string | null>): Promise<MovedName[]> {
+  const docker = getDockerFor(getHosts()[0])
+  const moved: MovedName[] = []
+  for (const [name, users] of byName(before)) {
+    const image = users[0]!.image
+    const newId = await imageIdOf(docker, image)
+    if (!newId || users.every((c) => c.imageId === newId)) continue
+    // Going back must never mean going further back than the container that works
+    // now (and writes the data): a stopped leftover of a service can be much older.
+    // When none works, it's the newest one (Docker lists those first).
+    const working = users.filter((c) => c.worked)
+    const ids = new Set((working.length ? working : users.slice(0, 1)).map((c) => c.imageId))
+    moved.push({ image, newId, beforePull: meant.get(name) ?? null, oldId: ids.size === 1 ? [...ids][0]! : null, stale: users.filter((c) => c.imageId !== newId) })
+  }
+  return moved
 }
 
 /**
  * Wait until the new containers of these services work. Returns what doesn't
  * ("app: its health check fails"); `seen` holds the containers from before, so
- * one compose left alone isn't checked. Fail-open when Docker can't say: there
- * is nothing to base a rollback on.
+ * one compose left alone isn't checked. Null when Docker can't say.
  */
-async function brokenServices(name: string, services: Set<string>, seen: Set<string>, emit: (line: string) => void): Promise<string[]> {
-  if (!services.size) return []
+async function brokenServices(name: string, services: Set<string>, seen: Set<string>, emit: (line: string) => void): Promise<string[] | null> {
   const docker = getDockerFor(getHosts()[0])
   let fresh: StackContainer[]
   try {
-    fresh = (await stackContainers(name)).filter((c) => services.has(c.service) && !seen.has(c.id))
+    fresh = (await stackContainers(name)).filter((c) => !seen.has(c.id) && services.has(c.service))
   } catch (e: any) {
-    emit(`⚠ could not check the new containers: ${e?.message || e}`)
-    return []
+    emit(`⚠ ${e?.message || e}`)
+    return null
   }
+  if (!fresh.length) return []
+  const serviceOf = new Map(fresh.map((c) => [c.id, c.service]))
   for (const c of fresh) seen.add(c.id)
-  if (fresh.length) emit(`Checking that the new containers work: ${[...new Set(fresh.map((c) => c.service))].join(', ')}`)
+  emit(`Checking that the new containers work: ${[...new Set(serviceOf.values())].join(', ')}`)
+  const results = await waitUntilAllFine(docker, [...serviceOf.keys()], (id, detail) => emit(`✓ ${serviceOf.get(id)}: ${detail}`))
   const broken: string[] = []
-  await Promise.all(
-    fresh.map(async (c) => {
-      const { ok, detail } = await waitUntilFine(docker, c.id)
-      emit(`${ok ? '✓' : '✗'} ${c.service}: ${detail}`)
-      if (ok) return
-      broken.push(`${c.service}: ${detail}`)
-      for (const line of await lastLogLines(docker, c.id)) emit(`  ${c.service} | ${line}`)
-    }),
-  )
+  for (const [id, { ok, detail }] of results) {
+    if (ok) continue
+    const service = serviceOf.get(id)!
+    emit(`✗ ${service}: ${detail}`)
+    broken.push(`${service}: ${detail}`)
+    for (const line of await lastLogLines(docker, id)) emit(`  ${service} | ${line}`)
+  }
   return broken
 }
+
+// Enough for slow starts; what is still waiting then usually waits forever.
+const UP_TIMEOUT_MS = 20 * 60_000
 
 /**
  * Update a stack: pull, up, then check the services that got a new image. When
  * one that worked before doesn't any more (or `up` itself fails), every changed
  * service goes back to its previous image, so services released together keep
- * matching versions. `rolledBack` is only set when that was tried. The last line
- * emitted is always the summary: it ends up in notifications, log lines don't.
+ * matching versions. The last line emitted is always the summary: it ends up in
+ * notifications, log lines don't.
  */
-export async function updateStack(name: string, emit: (line: string) => void): Promise<{ ok: boolean; rolledBack?: boolean }> {
-  return stackLock.run([stackKey(name)], 'an update', () =>
-    duringUpdate(async () => {
-      const docker = getDockerFor(getHosts()[0])
-      let before: StackContainer[] = []
+export async function updateStack(name: string, emit: (line: string) => void): Promise<{ ok: boolean }> {
+  const hostId = getHosts()[0]!.id
+  const docker = getDockerFor(getHosts()[0])
+  const failed = (summary: string) => {
+    emit(`✗ ${summary}`)
+    return { ok: false }
+  }
+  const unreadable = (e: any) => {
+    emit(`⚠ ${e?.message || e}`)
+    return failed('could not read what the stack runs now, so it could not be rolled back either. Nothing was changed')
+  }
+  return stackLock.run([stackKey(name)], 'an update', async () => {
+    let images: string[]
+    try {
+      images = (await stackContainers(name)).map((c) => c.image)
+    } catch (e) {
+      return unreadable(e)
+    }
+    return imageLock.run(imageKeys(hostId, images), 'an update', () => duringUpdate(async () => {
+      let before: StackContainer[]
+      const meant = new Map<string, string | null>() // what each image name means before the download
       try {
         before = await stackContainers(name)
-      } catch (e: any) {
-        emit(`⚠ could not read what the stack runs now, so a failed update can't be rolled back: ${e?.message || e}`)
+        for (const [full, users] of byName(before)) meant.set(full, await imageIdOf(docker, users[0]!.image))
+      } catch (e) {
+        return unreadable(e)
       }
+      const pending = before.map((c) => pendingDigest(hostId, c.listedImage)).filter((d): d is string => !!d)
 
       const [pull, up] = composeArgs('pull')
-      if (!(await composeStep(name, pull!, emit))) return { ok: false }
-
-      // an image pinned to a digest or changed in the compose file has no name to point back
-      const changed: StackContainer[] = []
-      for (const c of before) {
-        const now = repoAndTag(c.image) ? await imageIdOf(docker, c.image) : null
-        if (now && now !== c.imageId) changed.push(c)
+      const pulled = await composeStep(name, pull!, emit)
+      let moved: MovedName[]
+      try {
+        moved = await movedNames(before, meant)
+      } catch (e: any) {
+        emit(`⚠ ${e?.message || e}`)
+        return failed('could not read the downloaded images. Nothing was replaced, but the next Up installs them')
       }
+
+      // Names that can't go back to what they meant, and why.
+      const stuck = new Map<string, string>()
+      const findStuck = async () => {
+        for (const { image, newId } of moved) {
+          const users = await otherUsers(docker, newId, name)
+          if (!users || users.length) stuck.set(image, stillMeansNew(image, users))
+        }
+      }
+      const warnStuck = () => {
+        for (const reason of stuck.values()) emit(`⚠ ${reason}. The next Up of this stack installs it, so pin the previous version in the compose file first`)
+      }
+      // Nothing was replaced: the names this download moved go back, or the next Up
+      // would install the new versions without checking them. One that was moved
+      // before (a local build, a pull by hand) was meant to be.
+      const namesBack = async () => {
+        moved = moved.filter((m) => m.beforePull && m.beforePull !== m.newId)
+        await findStuck()
+        for (const { image, beforePull } of moved) {
+          if (stuck.has(image)) continue
+          await pointBack(docker, image, beforePull!).catch((e: any) => stuck.set(image, `${image} still means the new version (${e?.message || e})`))
+        }
+        warnStuck()
+      }
+      if (pulled !== 'ok') {
+        await namesBack()
+        return failed('the images could not all be downloaded. Nothing was replaced')
+      }
+
+      const changed = moved.flatMap((m) => m.stale)
       const worked = new Set(changed.filter((c) => c.worked).map((c) => c.service))
       const seen = new Set(before.map((c) => c.id))
 
-      const started = await composeStep(name, up!, emit)
-      const broken = started ? await brokenServices(name, worked, seen, emit) : ['docker compose up failed']
+      const started = await composeStep(name, up!, emit, UP_TIMEOUT_MS)
+      if (started !== 'ok' && (await untouched(name, before))) {
+        await namesBack()
+        return failed(`update failed (docker compose up ${started === 'failed' ? 'failed' : 'did not finish'}). Nothing was replaced: everything is as it was`)
+      }
+      if (started === 'timed out') {
+        // It waited for something, which may be busy moving data: a rollback would
+        // stop that halfway, or start an old version on data already moved.
+        const waiting = (await stackContainers(name).catch(() => [])).filter((c) => !seen.has(c.id) && c.neverStarted).map((c) => c.service)
+        return failed(
+          `docker compose up did not finish within ${UP_TIMEOUT_MS / 60_000} minutes${waiting.length ? ` (not started yet: ${waiting.join(', ')})` : ''}. ` +
+            'Nothing was rolled back, as a service may be busy with its data: check this stack by hand',
+        )
+      }
+      const broken = started === 'ok' ? await brokenServices(name, worked, seen, emit) : ['docker compose up failed']
+      if (!broken) return failed('updated, but homeport could not check whether it works: check this stack by hand')
       if (!broken.length) {
-        for (const c of changed) markUpdated(getHosts()[0]!.id, c.image)
+        for (const c of changed) markUpdated(hostId, c.image)
+        holdUpdate(hostId, `stack:${name}`, null)
         emit('✓ done')
         return { ok: true }
       }
+
+      const problem = `update failed (${broken.join('; ')})`
       // nothing worked before: there is nothing better to go back to
-      if (!worked.size) return { ok: false }
+      if (!worked.size) return failed(`${problem}${changed.length ? '. Nothing was rolled back, as nothing that changed worked before either' : ''}`)
+      const unclear = moved.filter((m) => !m.oldId).map((m) => m.image)
+      if (unclear.length) {
+        return failed(`${problem}. Nothing was rolled back: the stack ran different versions of ${unclear.join(', ')}, so going back could downgrade one. Check it by hand`)
+      }
 
       emit('Putting the previous images back…')
-      const problem = `update failed (${broken.join('; ')})`
+      await findStuck()
       let stillBroken: string[]
       try {
-        for (const c of changed) await pointBack(docker, c.image, c.imageId)
-        const back = await composeStep(name, [...up!, '--pull', 'never'], emit)
-        stillBroken = back ? await brokenServices(name, worked, seen, emit) : ['docker compose up failed']
+        let back: Awaited<ReturnType<typeof composeStep>>
+        try {
+          // shortcut: another stack started while this runs gets the old image too.
+          // An override file with image ids would avoid moving the name at all.
+          for (const { image, oldId } of moved) await pointBack(docker, image, oldId!)
+          back = await composeStep(name, [...up!, '--pull', 'never'], emit, UP_TIMEOUT_MS)
+        } finally {
+          for (const { image, newId } of moved) {
+            if (!stuck.has(image)) continue
+            await pointBack(docker, image, newId).catch((e: any) => {
+              stuck.delete(image)
+              emit(`⚠ ${image} now means the previous version. Pull it again before you recreate anything else that uses it: ${e?.message || e}`)
+            })
+          }
+        }
+        stillBroken = back === 'ok' ? ((await brokenServices(name, worked, seen, emit)) ?? ['the previous versions could not be checked']) : [`docker compose up ${back === 'failed' ? 'failed' : 'did not finish'}`]
       } catch (e: any) {
-        stillBroken = [e?.message || String(e)]
+        emit(`⚠ ${e?.message || e}`)
+        stillBroken = ['Docker reported an error']
       }
-      emit(
+      if (pending.length) holdUpdate(hostId, `stack:${name}`, updateSignature(pending))
+      warnStuck()
+      return failed(
         stillBroken.length
-          ? `✗ ${problem} and the ROLLBACK FAILED (${stillBroken.join('; ')}): check this stack by hand`
-          : `✗ ${problem}, rolled back: the previous versions are running again`,
+          ? `${problem} and the ROLLBACK FAILED (${stillBroken.join('; ')}): check this stack by hand`
+          : `${problem}, rolled back: the previous versions are running again`,
       )
-      return { ok: false, rolledBack: !stillBroken.length }
-    }),
-  )
+    }))
+  })
+}
+
+/** Does the stack still have exactly the containers it had, in the same state? No when Docker can't say. */
+async function untouched(name: string, before: StackContainer[]): Promise<boolean> {
+  try {
+    const key = (list: StackContainer[]) => list.map((c) => `${c.id} ${c.running}`).sort().join()
+    return key(await stackContainers(name)) === key(before)
+  } catch {
+    return false
+  }
 }

@@ -1,6 +1,8 @@
 // Pure builder for recreating a container from its inspect data with a fresh image
 // (watchtower-style update). No Docker imports — fixture-unit-tested.
 
+import { posix } from 'node:path'
+
 export interface CreatePlan {
   name: string
   config: Record<string, any>
@@ -45,7 +47,7 @@ export function buildCreatePayload(
   const config: Record<string, any> = {
     ...cfg,
     Image: image,
-    HostConfig: inspect?.HostConfig || {},
+    HostConfig: withSameVolumes(inspect),
   }
 
   const netNames = Object.keys(endpoints)
@@ -58,6 +60,37 @@ export function buildCreatePayload(
   }
 
   return { name, config, extraNetworks }
+}
+
+const cleanPath = (p: string) => posix.join('/', p).replace(/(.)\/$/, '$1')
+
+/**
+ * The HostConfig, plus the volumes that have no name of their own (an image's
+ * VOLUME, `-v /data`, `--mount` without a source). Only the container knows
+ * those: a new one would get new, empty volumes, and the app would have lost its
+ * data. Compose carries them over too.
+ */
+function withSameVolumes(inspect: any): Record<string, any> {
+  const host = { ...(inspect?.HostConfig || {}) }
+  const volumes = new Map<string, any>(
+    (inspect?.Mounts || []).filter((m: any) => m.Type === 'volume' && m.Name).map((m: any) => [cleanPath(m.Destination), m]),
+  )
+  // Docker refuses two mounts on one path
+  for (const path of Object.keys(host.Tmpfs || {})) volumes.delete(cleanPath(path))
+  const binds: string[] = (host.Binds || []).map(String)
+  for (const bind of binds) if (bind.includes(':')) volumes.delete(cleanPath(bind.split(':')[1]!))
+  // just a path is an unnamed volume too
+  const unnamed = binds.filter((b) => !b.includes(':') && volumes.has(cleanPath(b)))
+  if (unnamed.length) host.Binds = binds.filter((b) => !unnamed.includes(b))
+  const mounts = (host.Mounts || []).map((m: any) => {
+    const target = cleanPath(m.Target || '')
+    const volume = volumes.get(target)
+    volumes.delete(target)
+    return volume && m.Type === 'volume' && !m.Source ? { ...m, Source: volume.Name } : m
+  })
+  for (const [Target, v] of volumes) mounts.push({ Type: 'volume', Source: v.Name, Target, ...(v.RW === false ? { ReadOnly: true } : {}) })
+  if (mounts.length) host.Mounts = mounts
+  return host
 }
 
 const same = (a: unknown, b: unknown) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null)
@@ -93,4 +126,39 @@ export interface ApplyStep {
   step: string
   ok: boolean
   detail?: string
+}
+
+/**
+ * Why a container can't be swapped for a new one (stop, rename, create, and
+ * back when that fails), or null. `others` is every container on its host.
+ */
+export function swapBlocker(
+  inspect: { Id: string; Name?: string; HostConfig?: { AutoRemove?: boolean; NetworkMode?: string; VolumesFrom?: string[] | null } },
+  others: { Id: string; Names?: string[]; HostConfig?: { NetworkMode?: string } }[],
+): string | null {
+  const name = String(inspect.Name || '').replace(/^\//, '')
+  if (inspect.HostConfig?.AutoRemove) return 'Docker deletes it, with its unnamed volumes, as soon as it stops (it was started with --rm)'
+  if (inspect.HostConfig?.NetworkMode?.startsWith('container:')) return "it uses another container's network"
+  // its mounts can be just one folder of the other's volume, which inspect doesn't tell
+  if (inspect.HostConfig?.VolumesFrom?.length) return 'it uses the volumes of another container (--volumes-from)'
+  const users = others.filter((c) => {
+    const [kind, target = ''] = (c.HostConfig?.NetworkMode ?? '').split(':')
+    return kind === 'container' && target && (target === name || inspect.Id.startsWith(target))
+  })
+  if (users.length) return `its network is also used by ${users.map((c) => (c.Names?.[0] || c.Id.slice(0, 12)).replace(/^\//, '')).join(', ')}, which would lose it`
+  return null
+}
+
+/**
+ * Is this the socket proxy homeport reaches Docker through (`apiHost`)? Once it
+ * stops, homeport can neither finish a swap nor undo it. In a container, homeport
+ * only knows the names on its own networks: another app can have a proxy of the
+ * same name on another one.
+ * shortcut: one reached through a published port isn't recognised.
+ */
+export function isDockerProxy(inspect: any, apiHost: string, ownNetworks?: Record<string, unknown>): boolean {
+  const name = String(inspect?.Name || '').replace(/^\//, '')
+  return Object.entries<any>(inspect?.NetworkSettings?.Networks || {})
+    .filter(([network]) => !ownNetworks || network in ownNetworks)
+    .some(([, n]) => [name, n?.IPAddress, ...(n?.Aliases || []), ...(n?.DNSNames || [])].includes(apiHost))
 }
