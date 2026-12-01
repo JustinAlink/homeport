@@ -100,18 +100,22 @@ and checks how every app can actually be reached. Management is there too, off u
 | Down / unhealthy alerts | ✅ | Auto-heal restarts only | ✅ | ✅ state changes | Business-only | ✅ rules you write |
 | Single sign-on | ✅ OIDC, plus forward-auth and TOTP | ✅ OIDC | ✅ OIDC | ✅ OIDC | Custom OAuth2 | ✅ OIDC |
 | Vulnerability scans | No | ✅ Trivy | ✅ Grype, Trivy | No | No | No |
-| Beyond plain Docker | No | Swarm, Podman | Podman | Swarm | Swarm, Kubernetes, Podman | Swarm, Kubernetes, Podman |
+| Beyond plain Docker | No | Swarm, Podman | Podman | Swarm, Podman | Swarm, Kubernetes, Podman | Swarm, Kubernetes, Podman |
 | License | GPL-3.0 | BSD-3-Clause | BUSL-1.1 (free for personal use) | GPL-3.0 | Zlib | MIT |
 
 <sub>Checked on 2026-11-25 against Arcane 3.1.1, Dockhand 1.0.59, Komodo 2.3.4, Portainer CE 2.45.4 and
-Dozzle 11.5.0, from each project's own docs and code. Something out of date? Please
+Dozzle 11.5.0, from each project's own docs and code (Komodo's Podman support on 2026-12-01).
+Portainer CE [ends with 2.45](https://www.portainer.io/blog/portainer-3-is-kubernetes-first-not-kubernetes-only),
+which gets fixes until some time in 2027. Something out of date? Please
 [open an issue](https://github.com/JustinAlink/homeport/issues).</sub>
 
 **Pick something else if…**
 
 - you need **vulnerability scanning**: Arcane or Dockhand;
-- you run **Swarm, Kubernetes or Podman**: Portainer, Arcane, Komodo or Dozzle (homeport talks to the
-  Docker API only);
+- you run **Swarm**: Arcane, Dozzle, Komodo or Portainer; or **Kubernetes**: Dozzle or Portainer;
+- you run **Podman**: Arcane, Dockhand, Dozzle, Komodo or Portainer. homeport is made for Docker: on
+  Podman 5.8, health status, update checks and container updates don't work, and Restart stops apps
+  without giving them time to save their data;
 - **logs** are what you mostly look at: Dozzle;
 - you want to edit a container's **healthcheck** from the UI: not there yet, and the Docker Engine API
   can't change it live anyway (it needs a recreate). CPU/RAM limits, restart policy and the full compose
