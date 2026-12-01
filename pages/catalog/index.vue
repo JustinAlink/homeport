@@ -18,7 +18,8 @@
         </button>
         <div
           v-if="sourcesOpen && data"
-          class="absolute right-0 z-20 mt-2 w-[26rem] max-w-[90vw] rounded-xl border border-white/10 bg-ink-900 p-3"
+          data-testid="catalog-sources"
+          class="absolute left-0 z-20 mt-2 w-[26rem] max-w-[90vw] sm:left-auto sm:right-0 rounded-xl border border-white/10 bg-ink-900 p-3"
           style="box-shadow: var(--shadow-pop)"
         >
           <div class="mb-2 flex items-center justify-between">

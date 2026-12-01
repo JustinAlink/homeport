@@ -24,7 +24,7 @@
       ref="menu"
       role="menu"
       :aria-label="`Snooze alerts for ${name}`"
-      class="card absolute right-0 z-40 mt-1.5 w-60 overflow-hidden py-1"
+      class="card absolute left-0 z-40 mt-1.5 w-60 overflow-hidden py-1"
       style="box-shadow: var(--shadow-pop)"
       @keydown="onMenuKey"
     >
@@ -34,13 +34,13 @@
         :key="p.label"
         type="button"
         role="menuitem"
-        class="flex w-full items-center justify-between px-3 py-1.5 text-left text-[13px] text-slate-200 hover:bg-white/[0.05] focus:bg-white/[0.06] focus:outline-none"
+        class="flex w-full items-center justify-between px-3 py-1.5 text-left text-[13px] text-slate-200 hover:bg-white/[0.05] focus:bg-white/[0.06] focus:outline-none pointer-coarse:min-h-11"
         @click="pick(p.until)"
       >{{ p.label }}<span v-if="!p.label.includes(':')" class="text-[11px] text-slate-500">{{ shortTime(p.until) }}</span></button>
       <button
         type="button"
         role="menuitem"
-        class="flex w-full items-center px-3 py-1.5 text-left text-[13px] text-slate-200 hover:bg-white/[0.05] focus:bg-white/[0.06] focus:outline-none"
+        class="flex w-full items-center px-3 py-1.5 text-left text-[13px] text-slate-200 hover:bg-white/[0.05] focus:bg-white/[0.06] focus:outline-none pointer-coarse:min-h-11"
         title="Ends by itself once the app has been in trouble and is fine again, its domains included (at the latest in a week)"
         @click="pick(Date.now() + 7 * 86_400_000, true)"
       >Until it recovers</button>

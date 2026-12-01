@@ -68,9 +68,9 @@
       <div
         v-for="e in entries"
         :key="e.name"
-        class="group flex items-center gap-3 border-b border-white/[0.06] px-4 py-2 last:border-b-0 hover:bg-white/[0.03]"
+        class="group flex flex-wrap items-center gap-x-3 gap-y-1 border-b border-white/[0.06] px-4 py-2 last:border-b-0 hover:bg-white/[0.03] sm:flex-nowrap"
       >
-        <button class="flex min-w-0 flex-1 items-center gap-2.5 text-left" @click="open(e)">
+        <button class="flex min-w-0 grow basis-full items-center gap-2.5 text-left sm:basis-0 pointer-coarse:min-h-11" @click="open(e)">
           <Icon :name="e.type === 'dir' ? 'stacks' : 'file'" class="h-4 w-4 shrink-0" :class="e.type === 'dir' ? 'text-sky-300/80' : 'text-slate-500'" />
           <span class="truncate font-mono text-[13px]" :class="e.type === 'dir' ? 'text-slate-200' : 'text-slate-300'">{{ e.name }}</span>
           <span v-if="rel(e.name) === composeFile" class="badge badge-accent shrink-0">compose</span>
@@ -78,7 +78,7 @@
         <span class="shrink-0 font-mono text-[11px] text-slate-600">{{ e.type === 'file' ? formatBytes(e.size) : '' }}</span>
         <span class="hidden shrink-0 text-[11px] text-slate-600 sm:block">{{ ago(e.mtime) }}</span>
         <div
-          class="flex shrink-0 items-center gap-1 transition-opacity"
+          class="ml-auto flex shrink-0 items-center gap-1 transition-opacity"
           :class="pendingDelete === e.name ? '' : 'pointer-fine:opacity-0 pointer-fine:group-hover:opacity-100 pointer-fine:group-focus-within:opacity-100'"
         >
           <template v-if="pendingDelete === e.name">

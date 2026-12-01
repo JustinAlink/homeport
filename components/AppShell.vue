@@ -44,7 +44,7 @@
       <!-- quick search: opens the command palette -->
       <div class="px-3 pb-2">
         <button
-          class="flex h-9 w-full items-center gap-2 rounded-lg border border-white/[0.08] bg-ink-950/50 px-2.5 text-[13px] text-slate-500 transition-colors hover:border-white/15 hover:text-slate-300"
+          class="flex h-9 w-full items-center gap-2 rounded-lg border border-white/[0.08] bg-ink-950/50 pointer-coarse:min-h-11 px-2.5 text-[13px] text-slate-500 transition-colors hover:border-white/15 hover:text-slate-300"
           @click="openPalette"
         >
           <Icon name="search" class="h-4 w-4" />
@@ -60,7 +60,7 @@
             v-for="item in section.items"
             :key="item.to"
             :to="item.to"
-            class="group relative flex h-9 items-center gap-3 rounded-lg px-2.5 text-[13.5px] transition-colors"
+            class="group relative flex h-9 items-center gap-3 rounded-lg px-2.5 pointer-coarse:min-h-11 text-[13.5px] transition-colors"
             :class="[
               isActive(item.to) ? 'bg-white/[0.07] font-medium text-slate-100' : 'text-slate-400 hover:bg-white/[0.04] hover:text-slate-200',
               item.off && !isActive(item.to) ? 'opacity-55' : '',

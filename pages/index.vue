@@ -73,6 +73,28 @@
       <div v-for="i in 4" :key="i" class="card h-[98px] p-4"><div class="skeleton h-3 w-16" /><div class="skeleton mt-3 h-6 w-20" /></div>
     </div>
 
+    <!-- needs attention: above the graph, so a phone shows it without scrolling. Not above the
+         tiles: some of it arrives after the domain checks, and would push everything down. -->
+    <section v-if="attention.length" class="card mb-6 border-amber-500/20">
+      <div class="flex flex-wrap items-center gap-x-3 gap-y-2 px-4 py-3 sm:px-5">
+        <span class="flex items-center gap-2 text-[13px] font-semibold text-slate-100">
+          <Icon name="alert" class="h-4 w-4 text-amber-400" /> Needs attention
+        </span>
+        <div class="flex flex-wrap gap-1.5">
+          <NuxtLink
+            v-for="a in attention"
+            :key="a.key"
+            :to="a.to"
+            class="chip"
+          >
+            <span class="dot h-1.5 w-1.5" :class="a.tone === 'red' ? 'bg-red-400' : 'bg-amber-400'" />
+            <span class="font-medium text-slate-100">{{ a.name }}</span>
+            <span class="text-slate-500">{{ a.reason }}</span>
+          </NuxtLink>
+        </div>
+      </div>
+    </section>
+
     <!-- usage graph -->
     <section v-if="data" class="card mb-6">
       <div class="flex flex-wrap items-center gap-x-4 gap-y-2 px-4 py-3 sm:px-5">
@@ -101,27 +123,6 @@
 
     <TwoFactorNudge />
 
-    <!-- needs attention -->
-    <section v-if="attention.length" class="card mb-6 border-amber-500/20">
-      <div class="flex flex-wrap items-center gap-x-3 gap-y-2 px-4 py-3 sm:px-5">
-        <span class="flex items-center gap-2 text-[13px] font-semibold text-slate-100">
-          <Icon name="alert" class="h-4 w-4 text-amber-400" /> Needs attention
-        </span>
-        <div class="flex flex-wrap gap-1.5">
-          <NuxtLink
-            v-for="a in attention"
-            :key="a.key"
-            :to="a.to"
-            class="chip"
-          >
-            <span class="dot h-1.5 w-1.5" :class="a.tone === 'red' ? 'bg-red-400' : 'bg-amber-400'" />
-            <span class="font-medium text-slate-100">{{ a.name }}</span>
-            <span class="text-slate-500">{{ a.reason }}</span>
-          </NuxtLink>
-        </div>
-      </div>
-    </section>
-
     <!-- toolbar -->
     <div v-if="data" class="mb-5 flex flex-wrap items-center gap-2">
       <div class="relative w-full sm:w-64">
@@ -138,7 +139,7 @@
         <span v-if="!q" class="kbd pointer-events-none absolute right-2 top-1/2 -translate-y-1/2">/</span>
       </div>
       <!-- on a phone the chips share the full width evenly instead of running off the edge -->
-      <div class="segmented max-w-full overflow-x-auto max-sm:flex max-sm:w-full max-sm:[&>button]:flex-1 max-sm:[&>button]:justify-center max-sm:[&>button]:px-1.5">
+      <div class="segmented max-w-full overflow-x-auto max-sm:flex max-sm:w-full max-sm:[&>button]:flex-[1_0_auto] max-sm:[&>button]:justify-center max-sm:[&>button]:px-1.5">
         <button
           v-for="f in filters"
           :key="f.key"
@@ -255,7 +256,7 @@ const fleet = stats.host
 const fleetHistory = stats.hostHistory
 const systemHistory = stats.systemHistory
 const updates = useUpdates()
-const showGraph = ref(true) // on by default; '0' in storage hides it
+const showGraph = ref(true) // what was chosen last ('1' or '0' in storage), else open except on a phone
 
 // Fleet graph range. 'live' = the in-memory rolling buffer; ranges load history.
 const { range: graphRange, intervalSec: graphIntervalSec, past: fleetPast, times: fleetTimes, realPoints: fleetPoints, load: loadFleetHistory } = useHistoryRange('host', '1h')
@@ -381,7 +382,8 @@ onMounted(() => {
   pings.start()
   useCapabilities().load()
   updates.refresh()
-  if (localStorage.getItem('hp:graph') === '0') showGraph.value = false
+  const graph = localStorage.getItem('hp:graph')
+  showGraph.value = graph ? graph === '1' : window.matchMedia('(min-width: 640px)').matches
   if (localStorage.getItem('hp:gs') === '0') gsDismissed.value = true
   if (localStorage.getItem('hp:view') === 'list') view.value = 'list'
   window.addEventListener('keydown', onKey)

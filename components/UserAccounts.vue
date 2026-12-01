@@ -19,7 +19,7 @@
       <button
         type="button"
         :disabled="busy"
-        class="rounded-md border border-accent/30 px-3 py-2 text-xs text-accent-light hover:bg-accent/10 disabled:opacity-40"
+        class="btn btn-accent"
         @click="create"
       >{{ busy ? 'Creating…' : 'Create account' }}</button>
     </div>
@@ -40,14 +40,14 @@
         </span>
         <button
           type="button"
-          class="ml-auto rounded border border-white/10 px-2 py-1 text-xs text-slate-300 hover:bg-white/[0.05]"
+          class="btn btn-sm ml-auto"
           :aria-label="`Sign ${u.username} out on every device`"
           title="Ends this account's sessions on every device. It can sign in again."
           @click="signOut(u)"
         >Sign out</button>
         <button
           type="button"
-          class="rounded border border-red-500/20 px-2 py-1 text-xs text-red-300 hover:bg-red-500/10"
+          class="btn btn-danger btn-sm"
           :aria-label="`Delete the account ${u.username}`"
           @click="remove(u)"
         >Delete</button>

@@ -35,7 +35,7 @@
           <li v-for="c in categories" :key="c.id">
             <button
               type="button"
-              class="flex h-8 w-full items-center gap-2.5 whitespace-nowrap rounded-lg border px-2.5 text-left text-[13px] transition-colors lg:h-9 lg:border-0 lg:px-3 lg:text-[13.5px]"
+              class="flex h-8 w-full items-center gap-2.5 whitespace-nowrap rounded-lg border px-2.5 pointer-coarse:min-h-11 text-left text-[13px] transition-colors lg:h-9 lg:border-0 lg:px-3 lg:text-[13.5px]"
               :class="category === c.id ? 'border-transparent bg-white/[0.07] font-medium text-slate-100' : 'border-white/[0.08] text-slate-400 hover:bg-white/[0.04] hover:text-slate-200'"
               :aria-current="category === c.id ? 'page' : undefined"
               @click="category = c.id"
@@ -253,15 +253,15 @@
             :class="locked.cloudflaredConfigPath ? 'is-locked' : ''"
             :hint="locked.cloudflaredConfigPath ? 'Set by HOMEPORT_CLOUDFLARED_CONFIG.' : 'The path inside the homeport container. Mount the file read-only, and only that file: the credentials of the tunnel usually sit next to it.'"
           >
-            <input :id="id" v-model="form.cloudflaredConfigPath" class="input font-mono pointer-coarse:h-11" placeholder="/cloudflared/config.yml" spellcheck="false" />
+            <input :id="id" v-model="form.cloudflaredConfigPath" class="input font-mono" placeholder="/cloudflared/config.yml" spellcheck="false" />
           </Field>
           <p v-if="form.cloudflaredConfigPath" class="text-xs text-slate-400">The config file is used; the values below are not.</p>
           <div class="grid gap-3 sm:grid-cols-2">
             <Field v-slot="{ id }" label="Account ID" optional :class="locked.cloudflareAccountId ? 'is-locked' : ''" :hint="locked.cloudflareAccountId ? 'Set by HOMEPORT_CLOUDFLARE_ACCOUNT_ID.' : undefined">
-              <input :id="id" v-model="form.cloudflareAccountId" class="input font-mono pointer-coarse:h-11" autocomplete="off" spellcheck="false" />
+              <input :id="id" v-model="form.cloudflareAccountId" class="input font-mono" autocomplete="off" spellcheck="false" />
             </Field>
             <Field v-slot="{ id }" label="Tunnel ID" optional :class="locked.cloudflareTunnelId ? 'is-locked' : ''" :hint="locked.cloudflareTunnelId ? 'Set by HOMEPORT_CLOUDFLARE_TUNNEL_ID.' : undefined">
-              <input :id="id" v-model="form.cloudflareTunnelId" class="input font-mono pointer-coarse:h-11" autocomplete="off" spellcheck="false" />
+              <input :id="id" v-model="form.cloudflareTunnelId" class="input font-mono" autocomplete="off" spellcheck="false" />
             </Field>
             <Field
               v-slot="{ id }"
@@ -271,7 +271,7 @@
               :class="locked.cloudflareApiToken ? 'is-locked' : ''"
               :hint="locked.cloudflareApiToken ? 'Set by HOMEPORT_CLOUDFLARE_API_TOKEN.' : cloudflareApiTokenSet ? 'A token is stored; leave empty to keep it. Changing the account ID clears it.' : 'Create one in Cloudflare with only the account permission “Cloudflare Tunnel: Read”. Not the tunnel token cloudflared runs with: that one can run the tunnel.'"
             >
-              <input :id="id" v-model="form.cloudflareApiToken" type="password" class="input pointer-coarse:h-11" :placeholder="cloudflareApiTokenSet || locked.cloudflareApiToken ? '••••••' : ''" autocomplete="new-password" />
+              <input :id="id" v-model="form.cloudflareApiToken" type="password" class="input" :placeholder="cloudflareApiTokenSet || locked.cloudflareApiToken ? '••••••' : ''" autocomplete="new-password" />
             </Field>
           </div>
         </div>
@@ -428,7 +428,7 @@
               v-for="s in suggestedSources"
               :key="s.url"
               type="button"
-              class="rounded-full border border-sky-400/25 px-2.5 py-1 text-[11px] text-sky-300 hover:bg-sky-400/10"
+              class="rounded-full border border-sky-400/25 px-2.5 py-1 text-[11px] text-sky-300 hover:bg-sky-400/10 pointer-coarse:min-h-11"
               :title="s.url"
               @click="form.catalogUrls.push(s.url)"
             >+ {{ s.name }}</button>
@@ -558,7 +558,7 @@
             </label>
             <label v-if="form.alertDisk" class="field-label ml-6 block">
               Alert when this full (%)
-              <input v-model.number="form.alertDiskPercent" type="number" min="50" max="99" step="1" inputmode="numeric" class="input mt-1 block max-w-[10rem] pointer-coarse:h-11" />
+              <input v-model.number="form.alertDiskPercent" type="number" min="50" max="99" step="1" inputmode="numeric" class="input mt-1 block max-w-[10rem]" />
             </label>
           </div>
 
@@ -717,7 +717,7 @@
           </label>
           <label class="field-label">
             Wait before installing a new image (days)
-            <input v-model.number="form.autoUpdateMinAgeDays" type="number" min="0" max="30" step="1" inputmode="numeric" class="input mt-1 block max-w-[10rem] pointer-coarse:h-11" aria-describedby="min-age-hint" />
+            <input v-model.number="form.autoUpdateMinAgeDays" type="number" min="0" max="30" step="1" inputmode="numeric" class="input mt-1 block max-w-[10rem]" aria-describedby="min-age-hint" />
           </label>
           <p id="min-age-hint" class="text-xs text-slate-500">
             Time for a bad or hacked release to be noticed and withdrawn. Counted from when homeport first sees the image;

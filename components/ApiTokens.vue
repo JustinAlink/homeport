@@ -22,7 +22,7 @@
       <button
         type="button"
         :disabled="busy"
-        class="rounded-md border border-accent/30 px-3 py-2 text-xs text-accent-light hover:bg-accent/10 disabled:opacity-40"
+        class="btn btn-accent"
         @click="create"
       >{{ busy ? 'Creating…' : 'Create token' }}</button>
     </div>
@@ -54,7 +54,7 @@
         <span class="text-[11px] text-slate-600">· {{ t.lastUsedAt ? `used ${rel(t.lastUsedAt)}` : 'never used' }}</span>
         <button
           type="button"
-          class="ml-auto rounded border border-red-500/20 px-2 py-1 text-xs text-red-300 hover:bg-red-500/10"
+          class="btn btn-danger btn-sm ml-auto"
           @click="revoke(t)"
         >Revoke</button>
       </div>

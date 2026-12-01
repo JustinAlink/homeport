@@ -12,7 +12,7 @@
         <span class="text-xs text-slate-400">{{ recoveryRemaining }} recovery code{{ recoveryRemaining === 1 ? '' : 's' }} left</span>
         <div class="ml-auto flex gap-2">
           <button type="button" class="btn btn-sm" @click="showRegenerate = !showRegenerate">Regenerate codes</button>
-          <button type="button" class="rounded border border-red-500/20 px-2 py-1 text-xs text-red-300 hover:bg-red-500/10" @click="showDisable = true">Disable</button>
+          <button type="button" class="btn btn-danger btn-sm" @click="showDisable = true">Disable</button>
         </div>
       </div>
 
@@ -31,7 +31,7 @@
       <p class="text-[11px] text-red-300">Disabling 2FA removes the second step from login. Enter your password to confirm.</p>
       <input v-model="disablePassword" type="password" :class="fieldCls" placeholder="Current password" autocomplete="current-password" @keyup.enter="disable" />
       <div class="flex items-center gap-3">
-        <button type="button" :disabled="busy" class="rounded-md border border-red-500/30 px-3 py-2 text-xs text-red-300 hover:bg-red-500/10 disabled:opacity-40" @click="disable">{{ busy ? 'Working…' : 'Disable 2FA' }}</button>
+        <button type="button" :disabled="busy" class="btn btn-danger" @click="disable">{{ busy ? 'Working…' : 'Disable 2FA' }}</button>
         <button type="button" class="text-xs text-slate-500 hover:text-slate-300" @click="showDisable = false; disablePassword = ''">Cancel</button>
       </div>
     </div>
@@ -47,7 +47,7 @@
 
     <!-- not enabled: start enrollment -->
     <div v-if="!enabled && !enrolling">
-      <button type="button" :disabled="busy" class="rounded-md border border-accent/30 px-3 py-2 text-xs text-accent-light hover:bg-accent/10 disabled:opacity-40" @click="startEnroll">{{ busy ? 'Working…' : 'Enable 2FA' }}</button>
+      <button type="button" :disabled="busy" class="btn btn-accent" @click="startEnroll">{{ busy ? 'Working…' : 'Enable 2FA' }}</button>
     </div>
 
     <!-- enrollment: QR + manual key + confirm code -->

@@ -65,7 +65,7 @@
             :key="e.name"
             class="group flex items-center gap-3 border-b border-white/[0.06] px-4 py-2 last:border-b-0 hover:bg-white/[0.03]"
           >
-            <button class="flex min-w-0 flex-1 items-center gap-2.5 text-left" @click="open(e)">
+            <button class="flex min-w-0 flex-1 items-center gap-2.5 text-left pointer-coarse:min-h-11" @click="open(e)">
               <Icon :name="e.type === 'dir' ? 'stacks' : 'file'" class="h-4 w-4 shrink-0" :class="e.type === 'dir' ? 'text-sky-300/80' : 'text-slate-500'" />
               <span class="truncate font-mono text-[13px]" :class="e.type === 'dir' ? 'text-slate-200' : 'text-slate-300'">{{ e.name }}</span>
             </button>

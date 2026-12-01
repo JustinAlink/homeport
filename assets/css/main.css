@@ -197,10 +197,12 @@
   .btn > svg {
     @apply h-3.5 w-3.5 shrink-0;
   }
-  /* 44 px for fingers. A minimum, because some buttons set a smaller height of their own. */
+  /* 44 px for fingers. A minimum, because some buttons set a smaller height of their own.
+     No shrinking (.btn has it already): a minimum width replaces the browser's own, which
+     is what keeps a button in a full row from getting narrower than its label. */
   .btn,
   .segmented > button {
-    @apply pointer-coarse:min-h-11 pointer-coarse:min-w-11;
+    @apply shrink-0 pointer-coarse:min-h-11 pointer-coarse:min-w-11;
   }
   .btn-sm {
     @apply h-7 gap-1 rounded-md px-2.5 text-xs;
@@ -277,7 +279,7 @@
   }
   .input,
   .select {
-    @apply h-9;
+    @apply h-9 pointer-coarse:min-h-11;
   }
   .textarea {
     @apply py-2 leading-relaxed;
@@ -304,7 +306,7 @@
     @apply mt-1.5 text-xs leading-relaxed text-slate-500;
   }
   .check {
-    @apply flex cursor-pointer items-start gap-2.5 text-[13px] text-slate-200;
+    @apply flex cursor-pointer items-start gap-2.5 text-[13px] text-slate-200 pointer-coarse:min-h-11 pointer-coarse:py-3;
   }
   .check > input {
     @apply mt-[3px] shrink-0;

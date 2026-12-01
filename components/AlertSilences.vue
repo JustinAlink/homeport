@@ -45,7 +45,7 @@
             v-for="d in DAYS"
             :key="d.n"
             type="button"
-            class="h-7 w-10 rounded-md border text-xs font-medium transition-colors"
+            class="h-7 w-10 rounded-md border text-xs font-medium transition-colors pointer-coarse:min-h-11 pointer-coarse:min-w-11"
             :class="w.days.includes(d.n) ? 'border-accent/50 bg-accent/15 text-accent-light' : 'border-white/[0.1] text-slate-400 hover:text-slate-200'"
             :aria-pressed="w.days.includes(d.n)"
             @click="toggleDay(i, d.n)"

@@ -14,7 +14,7 @@
           type="button"
           role="tab"
           :aria-selected="modelValue === t.key"
-          class="relative -mb-px inline-flex h-10 items-center gap-2 whitespace-nowrap border-b-2 px-2.5 text-[13px] font-medium transition-colors sm:px-3"
+          class="relative -mb-px inline-flex h-10 items-center pointer-coarse:min-h-11 gap-2 whitespace-nowrap border-b-2 px-2.5 text-[13px] font-medium transition-colors sm:px-3"
           :class="modelValue === t.key ? 'border-accent text-slate-100' : 'border-transparent text-slate-400 hover:text-slate-200'"
           @click="$emit('update:modelValue', t.key)"
         >
