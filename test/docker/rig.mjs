@@ -2,29 +2,31 @@
 // in it whose tags can be moved, and a homeport server that uses it.
 import { spawn, execFileSync } from 'node:child_process'
 import { cpSync, rmSync, mkdirSync } from 'node:fs'
-import { homedir } from 'node:os'
-import { join } from 'node:path'
-import { DOCKER_PORT, LABEL, REGISTRY_PORT } from './throwaway.mjs'
+import { DOCKER_PORT, HOME, LABEL, PODMAN, PODMAN_ROOT, REGISTRY_PORT, SOCKET } from './throwaway.mjs'
 
-// under the home folder and not hidden: Docker from a snap can read nothing else
-export const HOME = join(homedir(), 'homeport-docker-test')
-export const env = { ...process.env, DOCKER_HOST: `tcp://127.0.0.1:${DOCKER_PORT}` }
+export { HOME, PODMAN }
+export const env = { ...process.env, DOCKER_HOST: PODMAN ? `unix://${SOCKET}` : `tcp://127.0.0.1:${DOCKER_PORT}` }
+// homeport takes the socket's path from here, not from DOCKER_HOST: without it, it
+// would use this machine's own Docker
+// BUILDX_CONFIG: without it, builds would use this user's own builder
+if (PODMAN) Object.assign(env, { DOCKER_SOCKET: SOCKET, BUILDX_CONFIG: `${HOME}/buildx` })
+else delete env.DOCKER_SOCKET
 delete env.DOCKER_CONTEXT // it would win over DOCKER_HOST
 // HOMEPORT_HOSTS too: the server would update and clean up those hosts
 for (const key of Object.keys(env)) if (key.startsWith('HOMEPORT_')) delete env[key]
 
 // The suites remove every container and image they find. So ask the daemon the
 // commands really reach whether it is the throwaway one, and go no further if not.
-const labels = execFileSync('docker', ['info', '--format', '{{json .Labels}}'], { env, encoding: 'utf8' })
-if (!JSON.parse(labels)?.includes(LABEL)) throw new Error(`the Docker on port ${DOCKER_PORT} is not the throwaway test daemon: nothing was touched. Start the tests with "npm run test:docker".`)
+const info = JSON.parse(execFileSync('docker', ['info', '--format', '{{json .}}'], { env, encoding: 'utf8' }))
+if (PODMAN ? info.DockerRootDir !== PODMAN_ROOT : !info.Labels?.includes(LABEL)) throw new Error(`${env.DOCKER_HOST} is not the throwaway test daemon: nothing was touched. Start the tests with "npm run test:docker" or "npm run test:podman".`)
 
 // so the 'exit' handlers run, which stop the homeport server
 for (const signal of ['SIGINT', 'SIGTERM']) process.on(signal, () => process.exit(130))
 
-export const d = (args, input) => execFileSync('docker', args, { env, input, encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'] }).trim()
+export const d = (args, input, vars) => execFileSync('docker', args, { env: { ...env, ...vars }, input, encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'] }).trim()
 export const tryD = (args) => { try { return d(args) } catch (e) { return 'ERR ' + (e.stderr || e.message) } }
 export const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
-export const REG = 'localhost:5000/hptest'
+export const REG = `localhost:${PODMAN ? REGISTRY_PORT : 5000}/hptest`
 let n = 0
 export const results = []
 export const check = (name, ok, extra = '') => { results.push(ok); console.log(`${ok ? 'PASS' : 'FAIL'} ${name}${extra ? ' :: ' + extra : ''}`) }
@@ -32,7 +34,8 @@ export const check = (name, ok, extra = '') => { results.push(ok); console.log(`
 /** Build and push an image as REG/<repo>:<tag>, then drop the local name. */
 export function publish(repo, tag, dockerfile) {
   const ref = `${REG}/${repo}:${tag}`
-  d(['build', '-q', '-t', ref, '-'], dockerfile + `\nLABEL n=${++n}-${Date.now()}\n`)
+  // Podman's own builder: BuildKit would first need a container in it
+  d(['build', '-q', '-t', ref, '-'], dockerfile + `\nLABEL n=${++n}-${Date.now()}\n`, PODMAN && { DOCKER_BUILDKIT: '0' })
   d(['push', '-q', ref])
   d(['rmi', ref])
 }
@@ -47,7 +50,7 @@ export async function point(repo, tag) {
 }
 export function startRegistry() {
   tryD(['rm', '-f', 'registry'])
-  d(['run', '-d', '--name', 'registry', '--network', 'host', 'registry:2'])
+  d(['run', '-d', '--name', 'registry', ...(PODMAN ? ['-p', `127.0.0.1:${REGISTRY_PORT}:5000`] : ['--network', 'host']), 'registry:2'])
 }
 export async function startServer({ port = 3390, copyFrom, extraEnv = {}, data = HOME + '/data' }) {
   const out = `${HOME}/output`
@@ -68,6 +71,18 @@ export async function startServer({ port = 3390, copyFrom, extraEnv = {}, data =
     const r = await fetch(BASE + path, { method: method || (body ? 'POST' : 'GET'), headers: { cookie, origin: BASE, ...(body ? { 'content-type': 'application/json' } : {}) }, ...(body ? { body: JSON.stringify(body) } : {}) })
     let j = null; try { j = await r.json() } catch {}
     return { status: r.status, body: j }
+  }
+  // homeport and the commands above find the daemon in different ways: go no further
+  // unless homeport sees a new container of ours, and nothing we don't have
+  if (PODMAN) {
+    const marker = d(['create', '--name', 'hp-marker', 'busybox'])
+    const ours = d(['ps', '-aq', '--no-trunc']).split('\n')
+    const seen = ((await api('/api/services')).body?.services ?? []).map((s) => s.id.split('::').pop())
+    d(['rm', marker])
+    if (!seen.includes(marker) || seen.some((id) => !ours.includes(id))) {
+      child.kill('SIGKILL')
+      throw new Error(`homeport does not use the throwaway Podman (it sees ${seen.length} containers): stopped before anything was changed`)
+    }
   }
   const follow = async (opId) => {
     const r = await fetch(`${BASE}/api/ops/${opId}`, { headers: { cookie } })
@@ -102,6 +117,6 @@ export const inspect = (name) => JSON.parse(d(['inspect', name]))[0]
 /** Remove every container and every test image of earlier runs (only ever in the throwaway daemon). */
 export function reset() {
   for (const c of d(['ps', '-aq']).split('\n').filter(Boolean)) tryD(['rm', '-f', c])
-  const imgs = d(['images', '--format', '{{.Repository}}:{{.Tag}} {{.ID}}']).split('\n').filter((l) => l && !/^(busybox|registry):/.test(l))
+  const imgs = d(['images', '--format', '{{.Repository}}:{{.Tag}} {{.ID}}']).split('\n').filter((l) => l && !/^(docker\.io\/library\/)?(busybox|registry):/.test(l))
   for (const l of imgs) tryD(['rmi', '-f', l.includes('<none>') ? l.split(' ')[1] : l.split(' ')[0]])
 }

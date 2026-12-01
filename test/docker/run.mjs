@@ -8,14 +8,18 @@
 // privileged container without a login. Programs on this machine and containers
 // on the host's network can reach it, other containers can't (it has its own
 // network): don't run the tests on a machine you share.
+//
+// `npm run test:podman` runs them on a rootless Podman of their own instead (see
+// podman.mjs). homeport is made for Docker, so some fail there: they show what a
+// Podman does differently.
 import { spawn, spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { DOCKER_PORT, LABEL, NAME, REGISTRY_PORT } from './throwaway.mjs'
+import { podman, startPodman, stopPodman } from './podman.mjs'
+import { DOCKER_PORT, HOME as folder, LABEL, NAME, PODMAN, REGISTRY_PORT } from './throwaway.mjs'
 
-const SUITES = ['containers', 'stacks', 'auto-update', 'alerts', 'cleanup']
+const SUITES = ['features', 'containers', 'stacks', 'auto-update', 'alerts', 'cleanup']
 const IMAGE = 'docker:29-dind'
 const pick = process.argv.slice(2)
 // not a test: a real server for 20 minutes, with an update that crashes, to look at in a browser
@@ -25,18 +29,18 @@ if (!run.length) throw new Error(`pick from: ${SUITES.join(', ')}, live`)
 if (!existsSync(join(root, '.output/server/index.mjs'))) throw new Error('build first: npm run build')
 
 const docker = (...args) => spawnSync('docker', args, { encoding: 'utf8' })
-const inner = (...args) => docker('exec', NAME, 'docker', ...args)
+const inner = PODMAN ? podman : (...args) => docker('exec', NAME, 'docker', ...args)
 // Only what has our label: this container, with its own unnamed volume (that
 // daemon's data), and its network.
 const remove = () => {
+  if (PODMAN) return stopPodman()
   for (const id of docker('ps', '-aq', '--filter', `name=^/${NAME}$`, '--filter', `label=${LABEL}`).stdout.split('\n').filter(Boolean)) docker('rm', '-f', '-v', id)
   for (const id of docker('network', 'ls', '-q', '--filter', `name=^${NAME}$`, '--filter', `label=${LABEL}`).stdout.split('\n').filter(Boolean)) docker('network', 'rm', id)
 }
-const folder = join(homedir(), 'homeport-docker-test')
 const cleanUp = () => { remove(); rmSync(folder, { recursive: true, force: true }) }
 
 const endpoint = docker('context', 'inspect', '--format', '{{.Endpoints.docker.Host}}').stdout.trim()
-if (!endpoint.startsWith('unix://')) throw new Error(`these tests start a privileged container, so only on this machine's own Docker, not on ${endpoint || 'an unknown one'}`)
+if (!PODMAN && !endpoint.startsWith('unix://')) throw new Error(`these tests start a privileged container, so only on this machine's own Docker, not on ${endpoint || 'an unknown one'}`)
 // a second run would remove the daemon and folder of the first
 const pidFile = join(folder, 'run.pid')
 if (existsSync(pidFile)) {
@@ -57,14 +61,19 @@ for (const signal of ['SIGINT', 'SIGTERM']) {
   })
 }
 
-const failed = []
-try {
-  remove() // left over from a run that was killed
+function startDocker() {
   const net = docker('network', 'create', '--label', LABEL, NAME)
   if (net.status !== 0) throw new Error(`could not create the test network: ${net.stderr}`)
   const up = docker('run', '--privileged', '-d', '--name', NAME, '--label', LABEL, '--network', NAME, '-p', `127.0.0.1:${DOCKER_PORT}:2375`, '-p', `127.0.0.1:${REGISTRY_PORT}:5000`, '-e', 'DOCKER_TLS_CERTDIR=',
     IMAGE, 'dockerd', '--host=tcp://0.0.0.0:2375', '--host=unix:///var/run/docker.sock', '--tls=false', `--label=${LABEL}`)
   if (up.status !== 0) throw new Error(`could not start the test daemon: ${up.stderr}`)
+}
+
+const failed = []
+try {
+  remove() // left over from a run that was killed
+  if (PODMAN) await startPodman()
+  else startDocker()
   for (let i = 0; i < 60 && inner('info').status !== 0; i++) await new Promise((r) => setTimeout(r, 1000))
   for (const image of ['busybox', 'registry:2']) {
     const r = inner('pull', '-q', image)
@@ -85,5 +94,5 @@ try {
 } finally {
   cleanUp()
 }
-console.log(failed.length ? `\nreal Docker: ${failed.length} suite(s) failed: ${failed.join(', ')}` : `\nreal Docker: all ${run.length} suites passed`)
+console.log(failed.length ? `\nreal ${PODMAN ? 'Podman' : 'Docker'}: ${failed.length} suite(s) failed: ${failed.join(', ')}` : `\nreal ${PODMAN ? 'Podman' : 'Docker'}: all ${run.length} suites passed`)
 process.exitCode = failed.length ? 1 : 0

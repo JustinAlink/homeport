@@ -12,6 +12,7 @@
     "postinstall": "nuxt prepare",
     "e2e": "node test/e2e/run.mjs",
     "test:docker": "node test/docker/run.mjs",
+    "test:podman": "HP_TEST_ENGINE=podman node test/docker/run.mjs",
     "shots": "node scripts/readme-shots.mjs",
     "typecheck": "nuxi prepare && vue-tsc -b --noEmit"
   },

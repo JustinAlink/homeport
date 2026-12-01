@@ -36,6 +36,9 @@ npm run e2e                 # browser suites in test/e2e (~7 min), incl. an
 npm run test:docker         # updates, rollbacks and cleanup on a real Docker that
                             # runs in a container of its own (~40 min, not in CI);
                             # `npm run test:docker -- stacks` runs one suite
+npm run test:podman         # the same on a throwaway rootless Podman (5.8 tested),
+                            # to see what differs: homeport doesn't support it, so
+                            # some fail
 npm run shots               # regenerate the README screenshots in docs/
 ```
 

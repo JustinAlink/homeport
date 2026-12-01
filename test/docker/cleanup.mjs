@@ -1,11 +1,12 @@
 import { DOCKER_PORT } from './throwaway.mjs'
 import { writeFileSync, rmSync, readFileSync } from 'node:fs'
-import { d, tryD, sleep, HOME, check, results, startServer, inspect, REG, publish, point, startRegistry } from './rig.mjs'
+import { d, tryD, sleep, HOME, check, results, startServer, inspect, REG, publish, point, startRegistry, PODMAN } from './rig.mjs'
 for (const c of d(['ps', '-aq']).split('\n').filter(Boolean)) tryD(['rm', '-f', c])
 tryD(['image', 'prune', '-f'])
 startRegistry(); await sleep(2500)
 rmSync(HOME + '/data', { recursive: true, force: true })
-const build = (tag, text) => d(['build', '-q', ...(tag ? ['-t', tag] : []), '-'], `FROM busybox\nRUN echo ${text}-${Date.now()} > /f\n`)
+// (Podman prints the id without sha256:)
+const build = (tag, text) => d(['build', '-q', ...(tag ? ['-t', tag] : []), '-'], `FROM busybox\nRUN echo ${text}-${Date.now()} > /f\n`, PODMAN && { DOCKER_BUILDKIT: '0' }).replace(/^(?!sha256:)/, 'sha256:')
 const ids = () => d(['images', '-aq', '--no-trunc']).split('\n')
 const cacheSize = () => d(['system', 'df', '--format', '{{.Type}}={{.Size}}']).split('\n').find((l) => l.startsWith('Build Cache'))
 const oldId = build('', 'old'), freshId = build('', 'fresh'), usedId = build('', 'used'), stoppedId = build('', 'stopped'), newId = build('', 'new')
@@ -51,8 +52,10 @@ const seen = state().seen.default
 check('what is in use starts over, the removed one is forgotten', !seen[usedId] && !seen[stoppedId] && !seen[oldId] && !!seen[newId])
 
 // the same call without the age filter would have emptied the cache: proof that the filter is what kept it
-const r = await fetch(`http://127.0.0.1:${DOCKER_PORT}/build/prune`, { method: 'POST' }); const freed = (await r.json()).SpaceReclaimed
-check('(control) pruning WITHOUT the filter does free cache', freed > 0, `${freed} bytes`)
+if (!PODMAN) { // it has no port, and no build cache of its own
+  const r = await fetch(`http://127.0.0.1:${DOCKER_PORT}/build/prune`, { method: 'POST' }); const freed = (await r.json()).SpaceReclaimed
+  check('(control) pruning WITHOUT the filter does free cache', freed > 0, `${freed} bytes`)
+}
 console.log(srv.log.join('').split('\n').filter((l) => /cleanup/i.test(l)).join('\n'))
 await srv.stop()
 console.log(`${results.filter(Boolean).length}/${results.length} passed`)
