@@ -100,7 +100,7 @@ and checks how every app can actually be reached. Management is there too, off u
 | Down / unhealthy alerts | ✅ | Auto-heal restarts only | ✅ | ✅ state changes | Business-only | ✅ rules you write |
 | Single sign-on | ✅ OIDC, plus forward-auth and TOTP | ✅ OIDC | ✅ OIDC | ✅ OIDC | Custom OAuth2 | ✅ OIDC |
 | Vulnerability scans | No | ✅ Trivy | ✅ Grype, Trivy | No | No | No |
-| Beyond plain Docker | No | Swarm, Podman | Podman | Swarm, Podman | Swarm, Kubernetes, Podman | Swarm, Kubernetes, Podman |
+| Beyond plain Docker | [Podman](#run-it-on-podman) | Swarm, Podman | Podman | Swarm, Podman | Swarm, Kubernetes, Podman | Swarm, Kubernetes, Podman |
 | License | GPL-3.0 | BSD-3-Clause | BUSL-1.1 (free for personal use) | GPL-3.0 | Zlib | MIT |
 
 <sub>Checked on 2026-11-25 against Arcane 3.1.1, Dockhand 1.0.59, Komodo 2.3.4, Portainer CE 2.45.4 and
@@ -113,9 +113,6 @@ which gets fixes until some time in 2027. Something out of date? Please
 
 - you need **vulnerability scanning**: Arcane or Dockhand;
 - you run **Swarm**: Arcane, Dozzle, Komodo or Portainer; or **Kubernetes**: Dozzle or Portainer;
-- you run **Podman**: Arcane, Dockhand, Dozzle, Komodo or Portainer. homeport is made for Docker: on
-  Podman 5.8, health status, update checks and container updates don't work, and Restart stops apps
-  without giving them time to save their data;
 - **logs** are what you mostly look at: Dozzle;
 - you want to edit a container's **healthcheck** from the UI: not there yet, and the Docker Engine API
   can't change it live anyway (it needs a recreate). CPU/RAM limits, restart policy and the full compose
@@ -246,7 +243,7 @@ All via environment variables (set on the container at runtime):
 | `HOMEPORT_ALLOW_OPEN` | `false` | `true` runs with **no login at all** while no password is set. Only for a trusted private network: anyone who reaches the URL gets every capability you enabled. The only way to turn the login off. |
 | `HOMEPORT_SESSION_SECRET` | _(auto-generated)_ | Secret used to sign the session cookie. Generated and persisted under the data dir if unset; set it to keep sessions stable across re-creates without a volume. |
 | `HOMEPORT_TRUSTED_PROXY` | `false` | `true` when homeport sits behind a reverse proxy you control: the login rate limiter then keys on `X-Forwarded-For`. Without it every visitor shares the proxy's address, so a few wrong passwords from anyone lock everyone out for a while. Leave it off when homeport is reachable directly (the header is forgeable). |
-| `DOCKER_HOST` | _(unix socket)_ | `tcp://docker-socket-proxy:2375` (recommended), `ssh://user@host` for a remote host, or empty for `DOCKER_SOCKET`. |
+| `DOCKER_HOST` | _(unix socket)_ | `tcp://docker-socket-proxy:2375` (recommended), `ssh://user@host` for a remote host, `unix:///path/to.sock` for another socket, or empty for `DOCKER_SOCKET`. |
 | `DOCKER_SOCKET` | `/var/run/docker.sock` | Used only when `DOCKER_HOST` is empty. |
 | `DOCKER_SSH_KEY` | _(agent)_ | Private-key path for `ssh://` (mount it read-only); falls back to the SSH agent. |
 | `DOCKER_SSH_FINGERPRINT` | _(none)_ | Pin the remote host key for `ssh://`, e.g. `SHA256:…`. When set, a mismatching host key is rejected. |
@@ -350,6 +347,28 @@ HOMEPORT_HOSTS='[
 
 Setting `HOMEPORT_HOSTS` locks the in-app Hosts list (env stays authoritative). With
 neither set, homeport just watches the single host from the normal config.
+
+## Run it on Podman
+
+homeport uses Podman's Docker-compatible API. Start it with `systemctl --user enable --now podman.socket`
+(or `sudo systemctl enable --now podman.socket` for rootful Podman), then give homeport that socket:
+mount it as `/var/run/docker.sock`, or set `DOCKER_HOST=unix:///run/user/1000/podman/podman.sock`.
+Stacks use the `docker compose` that comes with homeport's image.
+
+Everything works as on Docker, with these differences:
+
+- **Update checks** come from homeport itself, because Podman can't ask the registry for them. homeport
+  needs to reach the registries, and uses the logins from Settings. It doesn't know Podman's mirrors,
+  and a registry that Podman reaches as `localhost` is a different machine to homeport when homeport
+  runs in a container.
+- **Health** comes from Podman's own API (`/libpod/…`). A socket proxy that only lets Docker's paths
+  through hides it: then there are no health badges or unhealthy alerts, and an update may check the
+  new version with the old version's health check.
+- **Build cache cleanup** does nothing: Podman keeps no build cache of its own.
+- Images show their full names (`docker.io/library/nginx:latest`).
+
+Tested with homeport on the host and a rootless Podman 5.8.7 on cgroup v2. Not tested yet: homeport in a
+Podman container, rootful Podman, other versions, `podman-compose`, socket proxies and Update homeport.
 
 ## Manage domains (proxy admin)
 

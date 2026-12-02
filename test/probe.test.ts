@@ -8,6 +8,12 @@ test('classifyProbe: success means allowed', () => {
 
 test('classifyProbe: 403 is the proxy saying no', () => {
   assert.equal(classifyProbe({ statusCode: 403 }), 'blocked')
+  assert.equal(classifyProbe({ statusCode: 403, message: '<html><body><h1>403 Forbidden</h1> Request forbidden by administrative rules.' }), 'blocked')
+})
+
+test('classifyProbe: a 403 from the registry means the daemon was reached', () => {
+  const hub = '(HTTP code 403) unexpected - denied: requested access to the resource is denied'
+  assert.equal(classifyProbe({ statusCode: 403, message: hub }), 'allowed')
 })
 
 test('classifyProbe: daemon-level errors mean the proxy let it through', () => {

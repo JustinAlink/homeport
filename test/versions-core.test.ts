@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { findNewer, tagKindOf, parseWwwAuthenticate, nextPageUrl, withTag } from '../server/utils/versions-core.ts'
+import { findNewer, tagKindOf, parseWwwAuthenticate, nextPageUrl, withTag, isLoopback } from '../server/utils/versions-core.ts'
 
 test('a pinned release finds the newest tag of the same shape, never a pre-release or another flavour', () => {
   const tags = ['10.9.6', '10.9.11', '10.10.0', '10.10.3', '10.11.0-rc1', '10.10.3-alpine', 'latest', '10', '10.10']
@@ -60,4 +60,9 @@ test('swapping a tag keeps the registry (and its port) as written', () => {
   assert.equal(withTag('jellyfin/jellyfin:10.9.6', '10.10.3'), 'jellyfin/jellyfin:10.10.3')
   assert.equal(withTag('registry:5000/app', '2.0'), 'registry:5000/app:2.0')
   assert.equal(withTag('ghcr.io/o/app:1.0@sha256:abc', '1.1'), 'ghcr.io/o/app:1.1')
+})
+
+test('isLoopback: only registries on this machine get plain http', () => {
+  for (const r of ['localhost', 'localhost:5000', '127.0.0.1:5055', '[::1]:5000']) assert.equal(isLoopback(r), true, r)
+  for (const r of ['docker.io', 'ghcr.io', 'localhost.evil.com', '192.168.1.5:5000', '127.0.0.1.nip.io']) assert.equal(isLoopback(r), false, r)
 })

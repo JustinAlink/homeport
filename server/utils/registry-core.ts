@@ -255,7 +255,10 @@ export function noteImagesInUse(map: Record<string, UpdateEntry>, hostId: string
  */
 export function isLocalBuild(image: string, error: { statusCode?: number; message?: string } | undefined): boolean {
   const { registry, repo } = parseImageRef(image)
-  return registry === 'docker.io' && repo.startsWith('library/') && error?.statusCode === 403 && /denied: requested access/.test(error.message ?? '')
+  const refused =
+    (error?.statusCode === 403 && /denied: requested access/.test(error.message ?? '')) || // Docker, through the daemon
+    (error?.statusCode === 401 && /^the registry has no /.test(error.message ?? '')) // Podman: homeport asked it (tagDigest)
+  return registry === 'docker.io' && repo.startsWith('library/') && refused
 }
 
 /**

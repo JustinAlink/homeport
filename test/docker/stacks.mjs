@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process'
 import { mkdirSync, writeFileSync, rmSync, readFileSync, existsSync } from 'node:fs'
-import { reset, d, tryD, sleep, REG, HOME, check, results, publish, point, startRegistry, startServer, inspect } from './rig.mjs'
+import { reset, d, tryD, sleep, REG, HOME, PODMAN, check, results, publish, point, startRegistry, startServer, inspect } from './rig.mjs'
 reset()
 startRegistry(); await sleep(2500)
 const statusOf = async (repo) => (await srv.api('/api/updates')).body.entries[`default|${REG}/${repo}:latest`]?.status
@@ -159,8 +159,9 @@ volumes: { shared: {} }
 {
   stack('built', 'services:\n  web:\n    build:\n      context: .\n      dockerfile_inline: |\n        FROM busybox\n        CMD ["sleep","100000"]\n')
   compose('built', 'up', '-d', '--build'); await srv.checkNow()
-  const e = (await srv.api('/api/updates')).body.entries['default|built-web']
-  check('built: checked as a local build', e?.status === 'local', JSON.stringify(e))
+  // Podman lists it as docker.io/library/built-web:latest
+  const e = Object.entries((await srv.api('/api/updates')).body.entries).find(([k]) => /^default\|(docker\.io\/library\/)?built-web(:latest)?$/.test(k))?.[1]
+  check('built: checked as a local build', e?.status === 'local', JSON.stringify(e ?? Object.keys((await srv.api('/api/updates')).body.entries)))
 }
 // 8. compose waits for a job that never ends, with the limit of 20 minutes cut to 30 seconds
 {
@@ -185,8 +186,13 @@ volumes: { shared: {} }
     const { lines, done } = await run(job, 'pull')
     const took = `${Math.round((Date.now() - t) / 1000)}s ${lines.at(-1)}`
     const left = execFileSync('ps', ['-eo', 'args'], { encoding: 'utf8' }).split('\n').filter((l) => l.includes(`compose -p ${job} `))
-    check(`${job}: the stuck compose is stopped, with nothing of it left running`, done.ok === false && lines.some((l) => /still not done after/.test(l)) && !left.length && Date.now() - t < 200000, `${took} ${left}`)
-    check(`${job}: it says so, names what still waits, and rolls nothing back`, /did not finish .*\(not started yet: app\)\. Nothing was rolled back/.test(lines.at(-1)) && inspect(`${job}-app-1`).Image !== was, lines.at(-1))
+    if (PODMAN && job === 'failing') {
+      // on Podman compose reports the failed job and stops (on Docker it keeps waiting): a failed up, not a stuck one
+      check('failing: a failed up, so everything goes back', done.ok === false && /rolled back/.test(lines.at(-1)) && inspect(`${job}-app-1`).Image === was && !left.length, took)
+    } else {
+      check(`${job}: the stuck compose is stopped, with nothing of it left running`, done.ok === false && lines.some((l) => /still not done after/.test(l)) && !left.length && Date.now() - t < 200000, `${took} ${left}`)
+      check(`${job}: it says so, names what still waits, and rolls nothing back`, /did not finish .*\(not started yet: app\)\. Nothing was rolled back/.test(lines.at(-1)) && inspect(`${job}-app-1`).Image !== was, lines.at(-1))
+    }
     if (job === 'moving') {
       const j = inspect('moving-job-1')
       check('moving: the job that moves data still runs, and was never restarted', j.State.Running && j.RestartCount === 0)
@@ -238,7 +244,8 @@ volumes: { shared: {} }
   const was = inspect('jobs-app-1').Image
   await point('jobapp', 'v2'); await point('jobs', 'v2')
   const { lines } = await run('jobs', 'pull')
-  check('jobs: rolled back, the job to the version used last', /rolled back: the previous/.test(lines.at(-1)) && inspect('jobs-app-1').Image === was && inspect('jobs-app-1').State.Running && inspect('jobs-migrate-1').Image === v1, lines.at(-1))
+  const after = { app: inspect('jobs-app-1').Image === was, running: inspect('jobs-app-1').State.Running, migrate: inspect('jobs-migrate-1').Image === v1 }
+  check('jobs: rolled back, the job to the version used last', /rolled back: the previous/.test(lines.at(-1)) && after.app && after.running && after.migrate, `${JSON.stringify(after)} ${lines.at(-1)}`)
   compose('jobs', 'down', '-t', '1')
 }
 // what a cut-off update leaves behind has the same labels: Up and Restart would start it
@@ -284,11 +291,13 @@ volumes: { shared: {} }
   const was = inspect('auto').Image
   await point('auto', 'v2')
   const set = (o) => srv.api('/api/settings', o)
-  const rerun = async (o) => { // a new day: stop, clear lastDay, start
+  // a new day: stop, clear lastDay, start. The settings go first: auto-update runs as soon as homeport
+  // starts, which can be before the test has logged in
+  const rerun = async (o) => {
+    const r = await set(o); if (r.status !== 200) console.log('settings', r.status, r.body?.statusMessage)
     await srv.stop()
     if (existsSync(HOME + '/data/auto-update.json')) { const s = state(); delete s.lastDay; writeFileSync(HOME + '/data/auto-update.json', JSON.stringify(s)) }
     srv = await startServer({})
-    const r = await set(o); if (r.status !== 200) console.log('settings', r.status, r.body?.statusMessage)
   }
   const logged = async (re, sec = 120) => { for (let i = 0; i < sec; i++) { if (re.test(srv.log.join(''))) return true; await sleep(1000) } return false }
   const targets = ['auto', 'shop']

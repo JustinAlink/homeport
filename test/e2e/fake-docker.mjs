@@ -27,6 +27,7 @@ export function fakeDocker(port, { duringPull } = {}) {
       const send = (code, data) => { res.writeHead(code, { 'content-type': 'application/json' }); res.end(data === undefined ? '' : JSON.stringify(data)) }
       if (req.method !== 'GET') log.push(`${req.method} ${path}${url.search}`)
       if (path === '/_ping') return res.end('OK')
+      if (path === '/version') return send(200, { Version: '29.0.0', ApiVersion: '1.52', Components: [{ Name: 'Engine', Version: '29.0.0' }] })
       if (path === '/events') return res.writeHead(200).flushHeaders?.()
       if (path === '/containers/json') {
         return send(200, [...containers.values()].map((c) => ({ Id: c.Id, Names: [c.Name], Image: c.Image === tag ? 'app:latest' : c.Image, ImageID: c.Image, State: c.running ? 'running' : 'exited', Status: 'Up', Created: 1, Ports: [], Labels: {}, Mounts: [], NetworkSettings: { Networks: {} } })))

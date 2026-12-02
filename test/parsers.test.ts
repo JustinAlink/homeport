@@ -66,6 +66,8 @@ test('docker-host: ssh / tcp / socket', () => {
     port: 2222,
     username: 'core',
   })
+  assert.deepEqual(parseDockerHost('unix:///run/user/1000/podman/podman.sock'), { kind: 'socket', path: '/run/user/1000/podman/podman.sock' })
+  assert.deepEqual(parseDockerHost('unix://'), { kind: 'socket' })
   assert.deepEqual(parseDockerHost('tcp://docker-socket-proxy:2375'), {
     kind: 'tcp',
     host: 'docker-socket-proxy',

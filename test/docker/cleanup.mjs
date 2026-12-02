@@ -45,7 +45,7 @@ check('the image unused for a week is gone', !now.includes(oldId))
 check('one unused for 2 days stays, and a new one', now.includes(freshId) && now.includes(newId))
 check('images in use stay, also by a stopped container', now.includes(usedId) && now.includes(stoppedId))
 check('named images, containers and volumes stay', d(['images', '-q', 'cl:latest']) !== '' && inspect('uses-unnamed').State.Running && !!inspect('stopped-unnamed') && d(['volume', 'ls', '-q']).includes('precious'))
-check("today's build cache stays (the age filter reaches Docker)", cacheSize() === before && !/=0B/.test(before), `${before} -> ${cacheSize()}`)
+if (!PODMAN) check("today's build cache stays (the age filter reaches Docker)", cacheSize() === before && !/=0B/.test(before), `${before} -> ${cacheSize()}`) // Podman has none
 const ev = (await srv.api('/api/activity')).body.events.filter((e) => e.kind === 'cleanup')
 check('the result is in Activity', ev.length === 1 && /removed 1 image \(up to /.test(ev[0].to), JSON.stringify(ev))
 const seen = state().seen.default

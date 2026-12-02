@@ -11,9 +11,10 @@ export const PROBES = ['post', 'exec', 'distribution', 'images', 'networks', 'vo
 export type ProbeName = (typeof PROBES)[number]
 
 /** Classify a probe call outcome. `null` = the call succeeded. */
-export function classifyProbe(err: { statusCode?: number } | null): ProbeVerdict {
+export function classifyProbe(err: { statusCode?: number; message?: string } | null): ProbeVerdict {
   if (!err) return 'allowed'
-  if (err.statusCode === 403) return 'blocked' // the proxy's "administrative rules" answer
+  // the proxy's "administrative rules" answer; Docker Hub's no to the made-up image means the daemon asked it
+  if (err.statusCode === 403) return /denied: requested access/.test(err.message ?? '') ? 'allowed' : 'blocked'
   if (typeof err.statusCode === 'number') return 'allowed' // reached the daemon (404 etc.)
   return 'unknown' // timeout / connection failure — no verdict
 }

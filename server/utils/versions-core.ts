@@ -138,3 +138,6 @@ export function withTag(image: string, tag: string): string {
   const repo = colon > base.lastIndexOf('/') ? base.slice(0, colon) : base
   return `${repo}:${tag}`
 }
+
+/** A registry on this machine, which Docker lets answer plain http without being told. */
+export const isLoopback = (registry: string) => /^(localhost|127(\.\d{1,3}){3}|\[::1\])(:\d+)?$/.test(registry)

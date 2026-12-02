@@ -236,6 +236,10 @@ test('isLocalBuild: only when Docker Hub says it has no such official image', ()
   assert.equal(isLocalBuild('nginx', { statusCode: 403, message: 'Request forbidden by administrative rules' }), false)
   assert.equal(isLocalBuild('nginx', { statusCode: 500, message: 'connection refused' }), false)
   assert.equal(isLocalBuild('nginx:gone', { statusCode: 404, message: 'manifest unknown' }), false)
+  // Podman: homeport asks Docker Hub itself, which answers 401 for a name it doesn't have
+  const asked = { statusCode: 401, message: 'the registry has no library/built-web:latest you can read (401)' }
+  assert.equal(isLocalBuild('docker.io/library/built-web:latest', asked), true)
+  assert.equal(isLocalBuild('me/app', { ...asked, message: 'the registry has no me/app:latest you can read (401)' }), false)
 })
 
 test('noteImagesInUse: a stack that is down for a while keeps its waiting times', () => {

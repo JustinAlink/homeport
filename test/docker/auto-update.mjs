@@ -1,11 +1,12 @@
 import { mkdirSync, writeFileSync, rmSync, readFileSync, existsSync } from 'node:fs'
-import { reset, d, tryD, sleep, REG, HOME, check, results, publish, point, startRegistry, startServer, inspect } from './rig.mjs'
+import { reset, d, tryD, sleep, REG, HOME, PODMAN, check, results, publish, point, startRegistry, startServer, inspect } from './rig.mjs'
 reset(); startRegistry(); await sleep(2500)
 rmSync(HOME + '/data', { recursive: true, force: true }); rmSync(HOME + '/stacks', { recursive: true, force: true })
 const up = (v) => `FROM busybox\nENV V=${v}\nCMD ["sleep","100000"]`
 const img = (n) => inspect(n).Image
 for (const r of ['aaa', 'bbb', 'sone', 'off', 'away']) { for (const v of ['v1', 'v2', 'v3']) publish(r, v, up(v)); await point(r, 'v1') }
-for (const r of ['bbb', 'aaa', 'off', 'away']) { d(['pull', '-q', `${REG}/${r}:latest`]); d(['run', '-d', '--name', r, '--restart', 'unless-stopped', `${REG}/${r}:latest`]) }
+// aaa must be updated before bbb, and auto-update goes in the engine's order: Docker lists the newest first, Podman the oldest
+for (const r of PODMAN ? ['aaa', 'bbb', 'off', 'away'] : ['bbb', 'aaa', 'off', 'away']) { d(['pull', '-q', `${REG}/${r}:latest`]); d(['run', '-d', '--name', r, '--restart', 'unless-stopped', `${REG}/${r}:latest`]) }
 // a stack with one normal image and one from a registry that never answers
 d(['tag', 'busybox', 'localhost:5999/nowhere/app:latest'])
 mkdirSync(HOME + '/stacks/mixed', { recursive: true })

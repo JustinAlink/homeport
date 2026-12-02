@@ -1,5 +1,49 @@
 # Changelog
 
+## v2.42.0 (2026-12-02)
+
+**homeport now works on Podman** ([how to set it up](https://github.com/JustinAlink/homeport#run-it-on-podman)).
+Before this, Restart killed apps there without giving them time to save, and
+updates either failed or could let a broken version through.
+
+### For everyone
+
+- **`DOCKER_HOST=unix:///path` works.** homeport ignored the path and watched
+  `/var/run/docker.sock`, while its stack actions used the path, so the two
+  could act on different daemons. With only `DOCKER_SOCKET` set it was the
+  other way around: the stack actions used the default socket.
+- **The permission test no longer says update checks are blocked when they
+  aren't.** Docker Hub's answer for the test's made-up image looked like a
+  socket proxy saying no.
+- Stopping an app that is already stopped, or starting one that runs, no
+  longer logs an error.
+- A registry on the same machine (`localhost:5000`) may answer plain http when
+  homeport asks it for versions, as Docker allows.
+
+### Podman
+
+- **Restart gives apps time to save**, for single containers and stacks.
+  Podman killed them at once when it wasn't told how long to wait. A stack's
+  apps all get the longest stop time any of them has.
+- **Updates, environment changes and recreates work.** They all failed (and
+  went back to the old container) on a memory setting Podman reports but
+  refuses on cgroup v2.
+- **A new version is checked with its own health check.** Podman's image
+  details leave the health check out, so the old version's was kept, and a
+  broken version could pass.
+- **An app whose network other containers use isn't replaced**, as on Docker.
+  Podman's container list doesn't say who shares a network, so homeport now
+  asks each container, and refuses when it can't tell.
+- **A stack rollback goes back to the newest working version.** When none of a
+  service's containers had ever worked (finished jobs, for example), it could
+  pick the oldest one, because Podman lists the oldest first.
+- **Update checks and auto-update work.** Podman can't ask the registry, so
+  homeport asks it directly.
+- **Health shows**, with unhealthy alerts, uptime history and the status page.
+- The exposure report finds apps that can control Podman (`podman.sock`).
+- Build cache cleanup is skipped instead of reported as failed: Podman keeps
+  no build cache of its own.
+
 ## v2.41.2 (2026-12-01)
 
 **Install this soon if homeport updates your apps: it fixes bugs that could

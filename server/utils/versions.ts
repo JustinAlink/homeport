@@ -6,7 +6,7 @@
 // Best-effort throughout: any failure just means "no newer-version info".
 
 import { parseImageRef, normalizeRegistry, type RegistryCred } from './registry-core'
-import { parseWwwAuthenticate, nextPageUrl } from './versions-core'
+import { parseWwwAuthenticate, nextPageUrl, isLoopback } from './versions-core'
 
 const MAX_PAGES = 30 // jellyfin alone lists ~14k tags; a bigger list is cut short, not fatal
 const TIMEOUT_MS = 10_000
@@ -65,10 +65,15 @@ const MANIFEST_ACCEPT = [
  */
 export async function tagDigest(image: string, tag: string, creds?: RegistryCred[]): Promise<string | null> {
   const ref = parseImageRef(image)
-  const r = await registryFetch(`https://${registryHost(ref.registry)}/v2/${ref.repo}/manifests/${encodeURIComponent(tag)}`, ref, creds, {}, {
+  const at = (scheme: string) => registryFetch(`${scheme}://${registryHost(ref.registry)}/v2/${ref.repo}/manifests/${encodeURIComponent(tag)}`, ref, creds, {}, {
     method: 'HEAD',
     headers: { accept: MANIFEST_ACCEPT },
   })
+  // Like Docker, a registry on this machine may answer plain http
+  // shortcut: a registry the engine reaches as localhost is another machine to homeport in a container
+  const r = await at('https').catch((e) => (isLoopback(ref.registry) ? at('http') : Promise.reject(e)))
+  // said apart from "no digest": Docker Hub's 401 for a name it doesn't have marks a local build (isLocalBuild)
+  if (r.status === 401) throw Object.assign(new Error(`the registry has no ${ref.repo}:${tag} you can read (401)`), { statusCode: 401 })
   const digest = r.ok ? r.headers.get('docker-content-digest') : null
   return digest && /^sha256:[a-f0-9]{64}$/.test(digest) ? digest : null
 }

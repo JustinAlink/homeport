@@ -4,7 +4,7 @@ import { spawn } from 'node:child_process'
 import { hostname } from 'node:os'
 import { getConfig } from './config'
 import { getHosts } from './hosts'
-import { getDockerFor, listContainersFor, oneShot } from './docker'
+import { engineOf, getDockerFor, listContainersFor, oneShot } from './docker'
 import { listNetworksFor } from './networks'
 import {
   findComposeFile,
@@ -372,8 +372,8 @@ export function composeEnv(): NodeJS.ProcessEnv {
   if (cfg.dockerHost.startsWith('ssh://')) {
     throw new Error('Stacks are not supported on ssh:// Docker hosts (run homeport on that host instead).')
   }
-  if (cfg.dockerHost) env.DOCKER_HOST = cfg.dockerHost
-  else delete env.DOCKER_HOST // local socket (DOCKER_SOCKET default path)
+  // always set: without it compose would use its own default (or a docker context), not DOCKER_SOCKET
+  env.DOCKER_HOST = cfg.dockerHost || `unix://${cfg.dockerSocket}`
 
   const auth = dockerConfigJson(cfg.registryCreds)
   if (auth) {
@@ -572,6 +572,11 @@ export async function runStackOp(name: string, op: StackOp, emit: (line: string)
   if (op === 'pull') return (await updateStack(name, emit)).ok
   return stackLock.run([stackKey(name)], `"${op}"`, async () => {
     for (const args of composeArgs(op)) {
+      // Without -t Podman kills every app at once (Docker uses each one's own stop time).
+      // shortcut: each app gets the stack's longest stop time, so one that hangs is killed later than its own
+      if (args[0] === 'restart' && (await engineOf(getHosts()[0]!)).podman) {
+        args.push('-t', String(Math.max(10, ...(await stackContainers(name)).map((c) => c.stopTimeout))))
+      }
       if ((await composeStep(name, args, emit)) !== 'ok') return false
     }
     emit('✓ done')
@@ -589,6 +594,10 @@ interface StackContainer {
   running: boolean
   neverStarted: boolean
   worked: boolean
+  /** seconds it may take to stop */
+  stopTimeout: number
+  /** ms; the list only has seconds */
+  created: number
 }
 
 async function stackContainers(name: string): Promise<StackContainer[]> {
@@ -614,10 +623,12 @@ async function stackContainers(name: string): Promise<StackContainer[]> {
         running: !!state.Running,
         neverStarted: !state.Running && !!state.StartedAt?.startsWith('0001-'),
         worked: workedBefore(state),
+        stopTimeout: Number(info.Config?.StopTimeout) || 10,
+        created: Date.parse(info.Created) || c.createdAt,
       }]
     }),
   )
-  return found.flat()
+  return found.flat().sort((a, b) => b.created - a.created) // newest first; Podman lists the oldest first
 }
 
 interface MovedName {
@@ -644,7 +655,7 @@ async function movedNames(before: StackContainer[], meant: Map<string, string | 
     if (!newId || users.every((c) => c.imageId === newId)) continue
     // Going back must never mean going further back than the container that works
     // now (and writes the data): a stopped leftover of a service can be much older.
-    // When none works, it's the newest one (Docker lists those first).
+    // When none works, it's the newest one (stackContainers lists those first).
     const working = users.filter((c) => c.worked)
     const ids = new Set((working.length ? working : users.slice(0, 1)).map((c) => c.imageId))
     moved.push({ image, newId, beforePull: meant.get(name) ?? null, oldId: ids.size === 1 ? [...ids][0]! : null, stale: users.filter((c) => c.imageId !== newId) })

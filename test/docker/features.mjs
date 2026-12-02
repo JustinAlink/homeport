@@ -1,7 +1,7 @@
 // The everyday features (logs, stats, terminal, files, networks, storage...), which
 // the fake Docker in test/e2e answers the way we expect a daemon to. Here a real
 // Docker answers, or a real Podman (npm run test:podman).
-import { mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { HOME, PODMAN, REG, check, d, env, inspect, point, publish, reset, results, sleep, startRegistry, startServer, tryD } from './rig.mjs'
 
 const idOf = (name) => `default::${inspect(name).Id}`
@@ -13,7 +13,7 @@ const feature = async (name, fn) => { try { await fn((what, ok, extra) => check(
 reset()
 startRegistry(); await sleep(3000)
 for (const dir of ['data', 'stacks']) rmSync(`${HOME}/${dir}`, { recursive: true, force: true })
-const socket = PODMAN ? env.DOCKER_SOCKET : '/var/run/docker.sock'
+const socket = PODMAN ? env.DOCKER_HOST.slice('unix://'.length) : '/var/run/docker.sock'
 publish('app', 'v1', 'FROM busybox\nENV GREETING=hi\nEXPOSE 80\nCMD ["sh","-c","echo started; echo oops >&2; mkdir -p /www; echo hello > /www/index.html; exec httpd -f -p 80 -h /www"]')
 publish('app', 'v2', 'FROM busybox\nENV GREETING=hi\nEXPOSE 80\nCMD ["sh","-c","mkdir -p /www; echo v2 > /www/index.html; exec httpd -f -p 80 -h /www"]')
 await point('app', 'v1')
@@ -23,6 +23,9 @@ d(['run', '-d', '--name', 'web', '--network', 'hp-front', '-p', '127.0.0.1:18099
   '--health-cmd', 'wget -qO- http://127.0.0.1/ || exit 1', '--health-interval', '2s', `${REG}/app:latest`])
 d(['run', '-d', '--name', 'boss', '-p', '18098:80', '-v', `${socket}:${PODMAN ? '/run/podman/podman.sock' : socket}`, `${REG}/app:latest`])
 d(['run', '-d', '--name', 'idle', 'busybox', 'sleep', '100000'])
+// writes a file when asked to stop: a restart that kills it at once (Podman before 2.42.0) leaves none
+const SAVER = "trap 'echo saved > /data/f; exit 0' TERM; while :; do sleep 1; done"
+d(['run', '-d', '--name', 'saver', '-v', 'hp-save:/data', 'busybox', 'sh', '-c', SAVER])
 d(['volume', 'create', 'hp-unused'])
 
 const srv = await startServer({ copyFrom: process.cwd() + '/.output', extraEnv: { HOMEPORT_ALLOW_TERMINAL: 'true', HOMEPORT_ALLOW_CONTAINER_FILES: 'true' } })
@@ -32,9 +35,9 @@ const text = async (path) => { const r = await fetch(BASE + path, { headers: { c
 
 await feature('connection', async (is) => {
   const r = await api('/api/test/docker', {}); is('the connection test passes', r.body?.hosts?.[0]?.ok, r.body)
-  const p = await api('/api/test/capabilities', {}); // shortcut: not "distribution", which is wrongly "blocked" when Docker Hub is asked for an
-  // image it doesn't have (a 403, like a proxy's). Check it here once probe-core.ts can tell.
-  is('every permission is found to be there', Object.entries(p.body?.hosts?.[0]?.probes ?? { x: 0 }).every(([k, v]) => v === 'allowed' || k === 'distribution'), p.body)
+  // Docker Hub's 403 for the made-up image counted as the proxy's no before 2.42.0
+  const p = await api('/api/test/capabilities', {})
+  is('every permission is found to be there', Object.entries(p.body?.hosts?.[0]?.probes ?? { x: 0 }).every(([, v]) => v === 'allowed'), p.body)
 })
 await feature('list', async (is) => {
   const s = await wait(async () => { const w = await service('web'); return w?.health === 'healthy' ? w : null }) ?? await service('web')
@@ -43,7 +46,8 @@ await feature('list', async (is) => {
   is('the image as it was named', s.image === `${REG}/app:latest`, s.image)
   is('the published port and its address', s.ports?.some((p) => p.hostPort === 18099 && p.containerPort === 80 && p.addrs?.includes('127.0.0.1')), s.ports)
   is('its network', s.networks?.includes('hp-front') ?? false, Object.keys(s).join())
-  is('a short image name, as Docker lists it', /^busybox(:latest)?$/.test((await service('idle')).image), (await service('idle')).image)
+  // Podman lists the full name: fine, just longer
+  is('the image name as the engine lists it', (PODMAN ? /^docker\.io\/library\/busybox:latest$/ : /^busybox(:latest)?$/).test((await service('idle')).image), (await service('idle')).image)
 })
 await feature('exposure', async (is) => {
   const r = await api('/api/exposure'); const boss = JSON.stringify(r.body).match(/\{[^{}]*"name":"boss".*?"findings":\[.*?\]\s*\}/)?.[0] ?? JSON.stringify(r.body)
@@ -90,6 +94,8 @@ await feature('control', async (is) => {
     const r = await api('/api/control', { id, action }); const now = inspect('idle').State.Status
     is(`${action} (it is ${state} afterwards)`, now === state && [200, 304].includes(r.status), [r.status, r.body?.statusMessage, now])
   }
+  const r = await api('/api/control', { id: idOf('saver'), action: 'restart' })
+  is('a restart gives the app time to save', r.status === 200 && tryD(['exec', 'saver', 'cat', '/data/f']).trim() === 'saved', [r.status, tryD(['exec', 'saver', 'cat', '/data/f'])])
 })
 await feature('restart policy', async (is) => {
   const r = await api('/api/restart-policy', { id: idOf('idle'), policy: 'always' }); const now = inspect('idle').HostConfig.RestartPolicy
@@ -137,12 +143,15 @@ await feature('environment', async (is) => {
 })
 await feature('stack', async (is) => {
   mkdirSync(`${HOME}/stacks/duo`, { recursive: true })
-  writeFileSync(`${HOME}/stacks/duo/compose.yaml`, `services:\n  db:\n    image: busybox\n    command: sleep 100000\n    volumes: [dbdata:/data]\n    healthcheck: { test: ["CMD", "true"], interval: 1s }\n  app:\n    image: busybox\n    command: sleep 100000\n    depends_on: { db: { condition: service_healthy } }\nvolumes: { dbdata: {} }\n`)
+  writeFileSync(`${HOME}/stacks/duo/compose.yaml`, `services:\n  db:\n    image: busybox\n    command: sleep 100000\n    volumes: [dbdata:/data]\n    healthcheck: { test: ["CMD", "true"], interval: 1s }\n  app:\n    image: busybox\n    command: ${JSON.stringify(['sh', '-c', SAVER])}\n    depends_on: { db: { condition: service_healthy } }\n    volumes: [appdata:/data]\nvolumes: { dbdata: {}, appdata: {} }\n`)
   const act = async (op) => { const r = await api('/api/stacks/duo/action', { op }); return r.body?.opId ? srv.follow(r.body.opId) : { lines: [short(r)], done: null } }
   const names = () => d(['ps', '--filter', 'label=com.docker.compose.project=duo', '--format', '{{.Names}}']).split('\n').filter(Boolean).length
   const up = await act('up'); is('up, in order', names() === 2, up)
   is('its containers are grouped', (await service('duo-app-1'))?.stack === 'duo' || JSON.stringify(await service('duo-app-1') ?? null).includes('"duo"'), await service('duo-app-1'))
-  const restart = await act('restart'); is('restarted', names() === 2, restart)
+  // a service saved but never started: a restart that stops everything first couldn't start again
+  writeFileSync(`${HOME}/stacks/duo/compose.yaml`, readFileSync(`${HOME}/stacks/duo/compose.yaml`, 'utf8').replace('\nvolumes:', '\n  later:\n    image: busybox\n    command: sleep 100000\nvolumes:'))
+  const restart = await act('restart'); is('restarted, with a service that never ran in the file', names() === 2, restart)
+  is('and its apps had time to save', tryD(['exec', 'duo-app-1', 'cat', '/data/f']).trim() === 'saved', tryD(['exec', 'duo-app-1', 'cat', '/data/f']))
   const down = await act('down'); is('down, and its data stays', names() === 0 && d(['volume', 'ls', '-q']).includes('duo_dbdata'), down)
 })
 await feature('remove', async (is) => {

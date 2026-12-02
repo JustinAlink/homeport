@@ -61,7 +61,7 @@ async function pruneBuildCache(docker: Docker): Promise<number> {
         method: 'POST',
         options: { filters: JSON.stringify({ until: [`${KEEP_DAYS * 24}h`] }) },
         abortSignal: AbortSignal.timeout(TIMEOUT_MS),
-        statusCodes: { 200: true, 500: 'server error' },
+        statusCodes: { 200: true, 404: 'not found', 500: 'server error' },
       },
       (err: unknown, data: unknown) => (err ? reject(err) : resolve(data)),
     )
@@ -107,7 +107,8 @@ async function cleanHost(host: HostConfig, now: number) {
       const bytes = await pruneBuildCache(docker)
       if (bytes) done.push(`${formatBytes(bytes)} of build cache`)
     } catch (e: any) {
-      failed.push(`build cache: ${reason(e, 'BUILD=1 and POST=1')}`)
+      // 404: Podman has none of its own; its build layers are images, which the image cleanup covers
+      if (e?.statusCode !== 404) failed.push(`build cache: ${reason(e, 'BUILD=1 and POST=1')}`)
     }
   }
 

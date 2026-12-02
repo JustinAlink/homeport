@@ -47,7 +47,7 @@ export function getDockerFor(host: HostConfig): Docker {
   } else if (target.kind === 'tcp') {
     docker = new Docker({ host: target.host, port: target.port, protocol: 'http' })
   } else {
-    docker = new Docker({ socketPath: process.env.DOCKER_SOCKET || '/var/run/docker.sock' })
+    docker = new Docker({ socketPath: target.path || process.env.DOCKER_SOCKET || '/var/run/docker.sock' })
   }
   clients.set(host.id, docker)
   return docker
@@ -56,6 +56,42 @@ export function getDockerFor(host: HostConfig): Docker {
 /** Drop cached clients so the next call reconnects (after a settings change). */
 export function resetDocker(): void {
   clients.clear()
+  engines.clear()
+}
+
+const engines = new Map<string, Promise<{ podman: boolean; version: string }>>()
+
+/** Podman answers the Docker API, with a few gaps the callers work around. Asked once per host. */
+export function engineOf(host: HostConfig): Promise<{ podman: boolean; version: string }> {
+  let engine = engines.get(host.id)
+  if (!engine) {
+    engine = versionOnce(getDockerFor(host)).then((v) => ({ podman: !!v.Components?.some((c) => /podman/i.test(c.Name)), version: v.Version }))
+    engine.catch(() => engines.delete(host.id)) // asked again next time
+    engines.set(host.id, engine)
+  }
+  return engine
+}
+
+/** GET from Podman's own API, which has what its Docker one leaves out. */
+export async function libpodGet(host: HostConfig, path: string, options: Record<string, unknown> = {}): Promise<any> {
+  const { version } = await engineOf(host)
+  return new Promise((resolve, reject) => {
+    ;(getDockerFor(host) as any).modem.dial(
+      { path: `/v${version}/libpod${path}?`, method: 'GET', options, ...oneShot(), statusCodes: { 200: true, 404: 'not found', 500: 'server error' } },
+      (err: unknown, data: unknown) => (err ? reject(err) : resolve(data)),
+    )
+  })
+}
+
+/** Health per container id on Podman, whose Docker list leaves it out. Empty on Docker, or when it can't say. */
+async function podmanHealth(host: HostConfig): Promise<Map<string, HealthState>> {
+  try {
+    if (!(await engineOf(host)).podman) return new Map()
+    const list: { Id: string; Status?: string }[] = await libpodGet(host, '/containers/json', { all: true })
+    return new Map(list.map((c) => [c.Id, ({ healthy: 'healthy', unhealthy: 'unhealthy', starting: 'starting' } as const)[c.Status as 'healthy'] ?? null]))
+  } catch {
+    return new Map() // best-effort, like the badge it feeds
+  }
 }
 
 export interface RawContainer {
@@ -130,7 +166,7 @@ function mapContainer(c: Docker.ContainerInfo): RawContainer {
     networks: Object.keys(c.NetworkSettings?.Networks || {}),
     labels,
     // the list already carries mounts, so this costs no extra call
-    dockerSocket: (c.Mounts || []).some((m) => /(^|\/)docker\.sock$/.test(m.Source || '') || /(^|\/)docker\.sock$/.test(m.Destination || '')),
+    dockerSocket: (c.Mounts || []).some((m) => /(^|\/)(docker|podman)\.sock$/.test(m.Source || '') || /(^|\/)(docker|podman)\.sock$/.test(m.Destination || '')),
     ips: Object.values(c.NetworkSettings?.Networks || {}).flatMap((n: any) => [n?.IPAddress, n?.GlobalIPv6Address]).filter((ip): ip is string => !!ip),
     command: c.Command || '',
   }
@@ -174,7 +210,12 @@ export const doneReplacing = (id: string) => void beingReplaced.delete(id)
 
 export async function listContainersFor(host: HostConfig): Promise<RawContainer[]> {
   const list = await getDockerFor(host).listContainers({ all: true, ...oneShot() })
-  return list.filter((c) => !beingReplaced.has(c.Id)).map(mapContainer)
+  const health = await podmanHealth(host)
+  return list.filter((c) => !beingReplaced.has(c.Id)).map((c) => {
+    const out = mapContainer(c)
+    if (health.has(c.Id)) out.health = health.get(c.Id)!
+    return out
+  })
 }
 
 export interface ContainerMount {
@@ -219,11 +260,17 @@ export async function controlContainerFor(
   action: 'start' | 'stop' | 'restart' | 'remove',
   opts?: { volumes?: boolean },
 ): Promise<void> {
+  const alreadyThere = (e: any) => {
+    if (e?.statusCode !== 304) throw e // 304: it was already started or stopped
+  }
   await actOnContainer(host, id, async (container) => {
-    if (action === 'start') await container.start()
-    else if (action === 'restart') await container.restart()
-    else if (action === 'remove') await container.remove({ force: true, v: !!opts?.volumes })
-    else await container.stop()
+    if (action === 'start') await container.start().catch(alreadyThere)
+    else if (action === 'restart') {
+      // Without a time Podman kills it at once; Docker uses the container's own, so send that
+      const info: any = await container.inspect(oneShot()) // @types/dockerode lacks StopTimeout
+      await container.restart({ t: info.Config?.StopTimeout ?? 10 })
+    } else if (action === 'remove') await container.remove({ force: true, v: !!opts?.volumes })
+    else await container.stop().catch(alreadyThere)
   })
 }
 

@@ -19,7 +19,7 @@ export interface CreatePlan {
 export function buildCreatePayload(
   inspect: any,
   image: string,
-  overrides?: { env?: string[]; oldImageConfig?: Record<string, any> },
+  overrides?: { env?: string[]; oldImageConfig?: Record<string, any>; podman?: boolean },
 ): CreatePlan {
   const name = String(inspect?.Name || '').replace(/^\//, '')
   if (!name) throw new Error('inspect data has no container name')
@@ -49,6 +49,9 @@ export function buildCreatePayload(
     Image: image,
     HostConfig: withSameVolumes(inspect),
   }
+  // Podman shows "not set" as 0, which its runtime refuses on cgroup v2: every update failed.
+  // shortcut: a 0 set on purpose (cgroup v1 only) is dropped too, fine while nobody runs Podman on v1
+  if (overrides?.podman && config.HostConfig.MemorySwappiness === 0) delete config.HostConfig.MemorySwappiness
 
   const netNames = Object.keys(endpoints)
   const extraNetworks: Record<string, any> = {}
@@ -93,7 +96,10 @@ function withSameVolumes(inspect: any): Record<string, any> {
   return host
 }
 
-const same = (a: unknown, b: unknown) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null)
+// key order differs between Docker, Podman and Podman's own API
+const sorted = (v: unknown): unknown =>
+  v && typeof v === 'object' && !Array.isArray(v) ? Object.fromEntries(Object.entries(v).sort(([a], [b]) => (a < b ? -1 : 1)).map(([k, x]) => [k, sorted(x)])) : v
+const same = (a: unknown, b: unknown) => JSON.stringify(sorted(a ?? null)) === JSON.stringify(sorted(b ?? null))
 
 /**
  * A container's inspect Config mixes what the user set with what its IMAGE set
@@ -141,6 +147,7 @@ export function swapBlocker(
   if (inspect.HostConfig?.NetworkMode?.startsWith('container:')) return "it uses another container's network"
   // its mounts can be just one folder of the other's volume, which inspect doesn't tell
   if (inspect.HostConfig?.VolumesFrom?.length) return 'it uses the volumes of another container (--volumes-from)'
+  if (others.some((c) => !c.HostConfig)) return "homeport can't see which containers share its network" // Podman's list: see listForSwap
   const users = others.filter((c) => {
     const [kind, target = ''] = (c.HostConfig?.NetworkMode ?? '').split(':')
     return kind === 'container' && target && (target === name || inspect.Id.startsWith(target))

@@ -6,11 +6,10 @@ import { DOCKER_PORT, HOME, LABEL, PODMAN, PODMAN_ROOT, REGISTRY_PORT, SOCKET } 
 
 export { HOME, PODMAN }
 export const env = { ...process.env, DOCKER_HOST: PODMAN ? `unix://${SOCKET}` : `tcp://127.0.0.1:${DOCKER_PORT}` }
-// homeport takes the socket's path from here, not from DOCKER_HOST: without it, it
-// would use this machine's own Docker
-// BUILDX_CONFIG: without it, builds would use this user's own builder
-if (PODMAN) Object.assign(env, { DOCKER_SOCKET: SOCKET, BUILDX_CONFIG: `${HOME}/buildx` })
-else delete env.DOCKER_SOCKET
+// BUILDX_CONFIG: without it, builds would use this user's own builder. No DOCKER_SOCKET:
+// homeport must find the socket from DOCKER_HOST (it didn't before 2.42.0)
+if (PODMAN) Object.assign(env, { BUILDX_CONFIG: `${HOME}/buildx` })
+delete env.DOCKER_SOCKET
 delete env.DOCKER_CONTEXT // it would win over DOCKER_HOST
 // HOMEPORT_HOSTS too: the server would update and clean up those hosts
 for (const key of Object.keys(env)) if (key.startsWith('HOMEPORT_')) delete env[key]
@@ -68,7 +67,13 @@ export async function startServer({ port = 3390, copyFrom, extraEnv = {}, data =
   const login = await fetch(`${BASE}/api/auth/login`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ password: 'pw-test' }) })
   const cookie = login.headers.getSetCookie().map((c) => c.split(';')[0]).join('; ')
   const api = async (path, body, method) => {
+    // after a long d([...]) the loop hasn't seen homeport close the idle connection (5 s): fetch would reuse it and fail
+    await sleep(50)
     const r = await fetch(BASE + path, { method: method || (body ? 'POST' : 'GET'), headers: { cookie, origin: BASE, ...(body ? { 'content-type': 'application/json' } : {}) }, ...(body ? { body: JSON.stringify(body) } : {}) })
+      .catch((e) => { // say whether homeport died, and why, before the suite stops
+        console.log(`--- ${path} failed (${e.cause?.message || e.message}); homeport ${child.exitCode === null && !child.signalCode ? 'still runs' : `exited (${child.exitCode ?? child.signalCode})`}. Its log ends:\n${log.join('').split('\n').slice(-25).join('\n')}`)
+        throw e
+      })
     let j = null; try { j = await r.json() } catch {}
     return { status: r.status, body: j }
   }

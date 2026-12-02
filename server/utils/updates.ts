@@ -1,6 +1,6 @@
 import { getConfig } from './config'
 import { getHosts, type HostConfig } from './hosts'
-import { doneReplacing, getDockerFor, listContainersFor, oneShot, startReplacing } from './docker'
+import { doneReplacing, engineOf, getDockerFor, libpodGet, listContainersFor, oneShot, startReplacing } from './docker'
 import { parseImageRef, digestMatches, isLocalBuild, noteImagesInUse, pickDueChecks, isBareImageId, authForImage, hasExplicitTag, pinnedDigest, pullInterruptedByPrune, PRUNE_INTERRUPTED_HINT, type UpdateEntry } from './registry-core'
 import { buildCreatePayload, isDockerProxy, swapBlocker, type ApplyStep } from './recreate-core'
 import { listStackDirs, stackKey, stackLock } from './stacks'
@@ -102,10 +102,10 @@ async function checkDigest(host: HostConfig, image: string, now: number, named?:
     const local: any = await (docker.getImage(image).inspect as any)(oneShot())
     const repoDigests: string[] = local?.RepoDigests || []
     if (!repoDigests.length) return { status: 'local', checkedAt: now } // built locally — nothing to compare
+    // Podman names what it builds localhost/<name>, with a digest but no registry behind it
+    if (parseImageRef(asName).registry === 'localhost' && (await engineOf(host)).podman) return { status: 'local', checkedAt: now }
 
-    const authconfig = authForImage(asName, getConfig().registryCreds)
-    const dist: any = await (docker.getImage(asName) as any).distribution({ ...oneShot(), authconfig })
-    const remoteDigest: string = dist?.Descriptor?.digest || ''
+    const remoteDigest = await currentDigest(host, asName)
     if (!remoteDigest) return { status: 'error', checkedAt: now, error: 'registry returned no digest' }
 
     const localDigest = repoDigests[0]?.split('@')[1]
@@ -121,15 +121,36 @@ async function checkDigest(host: HostConfig, image: string, now: number, named?:
   }
 }
 
+/**
+ * The digest the registry has for an image name right now ('' when it gives none). Docker asks
+ * the registry itself; Podman can't (no /distribution), so there homeport asks it directly.
+ */
+async function currentDigest(host: HostConfig, image: string): Promise<string> {
+  const creds = getConfig().registryCreds
+  if ((await engineOf(host)).podman) return (await tagDigest(image, parseImageRef(image).tag, creds)) ?? ''
+  const dist: any = await (getDockerFor(host).getImage(image) as any).distribution({ ...oneShot(), authconfig: authForImage(image, creds) })
+  return dist?.Descriptor?.digest || ''
+}
+
 /** The digest the registry has for an image name right now, or null when it can't say. */
 export async function registryDigest(host: HostConfig, image: string): Promise<string | null> {
-  try {
-    const authconfig = authForImage(image, getConfig().registryCreds)
-    const dist: any = await (getDockerFor(host).getImage(image) as any).distribution({ ...oneShot(), authconfig })
-    return dist?.Descriptor?.digest || null
-  } catch {
-    return null
-  }
+  return (await currentDigest(host, image).catch(() => '')) || null
+}
+
+/** Every container, with how it joins networks. Podman's list leaves that out, so those are inspected. */
+async function listForSwap(docker: ReturnType<typeof getDockerFor>) {
+  const all = await docker.listContainers({ all: true, ...oneShot() })
+  const found = await Promise.all(all.map(async (c) => {
+    if (c.HostConfig) return c
+    try {
+      const info: any = await (docker.getContainer(c.Id).inspect as any)(oneShot())
+      return { ...c, HostConfig: { NetworkMode: info.HostConfig?.NetworkMode ?? '' } }
+    } catch (e: any) {
+      if (e?.statusCode === 404) return null // gone since the listing
+      throw e
+    }
+  }))
+  return found.filter((c) => c !== null)
 }
 
 /**
@@ -321,7 +342,7 @@ async function swapContainer(
   let blocker: string | null
   let listedImage = ''
   try {
-    const all = await docker.listContainers({ all: true, ...oneShot() })
+    const all = await listForSwap(docker)
     blocker = swapBlocker(inspect, all)
     const api = parseDockerHost(host.dockerHost)
     if (api.kind === 'tcp' && isDockerProxy(inspect, api.host!, all.find((c) => c.Id === selfId)?.NetworkSettings?.Networks)) {
@@ -339,14 +360,24 @@ async function swapContainer(
   // from the old image must not be pinned onto the new one (stripImageDefaults).
   // Fail-open: without the old image's config the copy is as before.
   let oldImageConfig: Record<string, any> | undefined
+  let podman = false
+  try {
+    podman = (await engineOf(host)).podman
+  } catch (e: any) {
+    throw fail(`could not ask Docker which engine it is, so nothing was changed: ${e?.message || e}`)
+  }
   if (opts.pull) {
     try {
       oldImageConfig = (await docker.getImage(inspect.Image).inspect())?.Config ?? undefined
     } catch {
       oldImageConfig = undefined
     }
+    // Podman's image details leave the health check out, so the old one would be kept on
+    // the new version. Its own API has it, without the 3 retries it fills in. Fail-open too.
+    const check = podman && oldImageConfig ? (await libpodGet(host, `/images/${encodeURIComponent(inspect.Image)}/json`).catch(() => null))?.Healthcheck : null
+    if (check) oldImageConfig = { ...oldImageConfig, Healthcheck: { ...check, Retries: check.Retries || 3 } }
   }
-  const build = () => buildCreatePayload(inspect, image, { ...(opts.env ? { env: opts.env } : {}), ...(oldImageConfig ? { oldImageConfig } : {}) })
+  const build = () => buildCreatePayload(inspect, image, { ...(opts.env ? { env: opts.env } : {}), ...(oldImageConfig ? { oldImageConfig } : {}), podman })
   let plan = build()
   const backupName = `${plan.name}-old-${Date.now()}`
 
@@ -411,7 +442,7 @@ async function swapContainer(
         // started, or given other settings since.
         const now: any = await container.inspect()
         if (now.Name !== inspect.Name) throw new Error('it was renamed meanwhile')
-        const nowBlocked = swapBlocker(now, await docker.listContainers({ all: true, ...oneShot() }))
+        const nowBlocked = swapBlocker(now, await listForSwap(docker))
         if (nowBlocked) throw new Error(nowBlocked)
         inspect = now
         plan = build()

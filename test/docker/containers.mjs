@@ -1,5 +1,5 @@
 import { mkdirSync, writeFileSync } from 'node:fs'
-import { HOME, d, tryD, sleep, REG, check, results, publish, point, startRegistry, startServer, inspect } from './rig.mjs'
+import { HOME, PODMAN, d, tryD, sleep, REG, check, results, publish, point, startRegistry, startServer, inspect } from './rig.mjs'
 for (const c of d(['ps', '-aq']).split('\n').filter(Boolean)) tryD(['rm', '-f', c])
 startRegistry(); await sleep(2500)
 const base = 'FROM busybox\n'
@@ -231,8 +231,9 @@ for (const [name, health] of [['late', ''], ['late-hc', 'HEALTHCHECK --interval=
   const r = await srv.api('/api/updates/apply', { id: idOf('tmp') })
   check('tmp: updated, with its tmpfs', r.status === 200 && inspect('tmp').Image !== was.image && '/data' in inspect('tmp').HostConfig.Tmpfs, `${r.status} ${r.body?.statusMessage || ''}`)
 }
-// 17. the container homeport reaches Docker through (this server uses 127.0.0.1, which can be a name)
-{
+// 17. the container homeport reaches Docker through (this server uses 127.0.0.1, which can be a name).
+// On Podman it uses a socket: there is no such container
+if (!PODMAN) {
   tryD(['rm', '-f', '127.0.0.1'])
   d(['run', '-d', '--name', '127.0.0.1', 'busybox', 'sleep', '100000'])
   const was = inspect('127.0.0.1').Id

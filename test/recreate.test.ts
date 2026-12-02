@@ -45,6 +45,22 @@ test('containers that can not be swapped safely', () => {
   assert.match(swapBlocker({ ...self, HostConfig: { AutoRemove: true } }, [])!, /--rm/)
   assert.match(swapBlocker({ ...self, HostConfig: { VolumesFrom: ['db:ro'] } }, [])!, /--volumes-from/)
   assert.equal(swapBlocker({ ...self, HostConfig: { VolumesFrom: null } }, []), null)
+  // Podman lists containers without HostConfig: not knowing is no
+  assert.match(swapBlocker(self, [{ Id: 'b'.repeat(64), Names: ['/torrent'] }])!, /can't see/)
+})
+
+test("Podman: its 0 for swappiness isn't copied, which its runtime refuses", () => {
+  const h = (podman: boolean, MemorySwappiness: number | null) => buildCreatePayload({ Id: id, Name: '/db', HostConfig: { MemorySwappiness } }, 'img', { podman }).config.HostConfig
+  assert.equal('MemorySwappiness' in h(true, 0), false)
+  assert.equal(h(true, 60).MemorySwappiness, 60)
+  assert.equal(h(false, 0).MemorySwappiness, 0) // set on purpose on Docker
+})
+
+test("the old image's health check is not kept, in whatever order its fields come", () => {
+  const Healthcheck = { Test: ['CMD-SHELL', 'true'], Interval: 2e9, Timeout: 1e9, Retries: 3 }
+  const config = (image: any) => buildCreatePayload({ Id: id, Name: '/app', Config: { Healthcheck } }, 'img:2', { oldImageConfig: { Healthcheck: image } }).config
+  assert.equal('Healthcheck' in config({ Retries: 3, Timeout: 1e9, Interval: 2e9, Test: ['CMD-SHELL', 'true'] }), false)
+  assert.deepEqual(config({ ...Healthcheck, Interval: 5e9 }).Healthcheck, Healthcheck) // set by the user
 })
 
 test('the socket proxy homeport uses, and not another one of that name', () => {
